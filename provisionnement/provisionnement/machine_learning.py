@@ -21,8 +21,7 @@ import numpy as np
 import pandas as pd
 
 from .base import Resultat, cumuler, derniere_diagonale, dernier_indice, verifier_triangle
-from .arretes import assembler
-from .donnees import _selection, verifier_date_arrete
+from .donnees import _numero, filtrer_reglements, verifier_date_arrete
 
 
 # ======================================================================
@@ -225,6 +224,7 @@ def reseau_neurones(tri: pd.DataFrame, n_boot: int = 0, **params) -> Resultat:
 def _panel_individuel(d: pd.DataFrame, derniere_annee: int, n_dev: int):
     """Construit le tableau sinistre x ancienneté des paiements (NaN si non encore observé)."""
     d = d.copy()
+    d["dev"] = (d["annee_paiement"] - d["annee_survenance"]).clip(lower=0)
     pay = d.pivot_table(index="sinistre", columns="dev", values="montant", aggfunc="sum")
     pay = pay.reindex(columns=range(n_dev)).fillna(0.0)
 
@@ -258,7 +258,7 @@ def ml_individuel(
     produit=None,
     garantie=None,
     debut: Optional[int] = 2005,
-    date_arrete: str = "2018-12-31",
+    date_arrete: Optional[str] = "2018-12-31",
     modele="gbm",
     graine: Optional[int] = 42,
     **params,
@@ -276,19 +276,11 @@ def ml_individuel(
     sinistres connus.
 
     Le résultat est agrégé par année de survenance (annuel uniquement). Pour un arrêté en cours
-    d'année, l'année en cours est projetée avec un modèle ajusté sur les seuls sinistres
-    survenus pendant les mêmes mois des années passées (voir `provisionner`).
+    d'année, l'année en cours est projetée entière, comme avec `construire_triangle`.
     """
     arrete, ecoules = verifier_date_arrete(df, date_arrete, "annee")
-    options = (df, branche, produit, garantie, debut, arrete, ecoules)
-    entier = _ml_individuel(*options, False, modele, graine, params)
-    if ecoules == 12:
-        return entier
-    return assembler(entier, _ml_individuel(*options, True, modele, graine, params), entier.triangle)
-
-
-def _ml_individuel(df, branche, produit, garantie, debut, arrete, ecoules, comparables, modele, graine, params):
-    d = _selection(df, branche, produit, garantie, None, debut, arrete, "annee", ecoules, comparables)
+    d = filtrer_reglements(df, branche, produit, garantie, None, debut, arrete).copy()
+    d["annee_paiement"] = _numero(d["date_paiement"], 12, 12 - ecoules)   # années finissant à l'arrêté
     derniere = arrete.year
     debut = debut or int(d["annee_survenance"].min())
     origines = np.arange(debut, derniere + 1)

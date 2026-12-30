@@ -148,7 +148,6 @@ def test_total_du_triangle_egal_a_la_base(charger):
 def test_date_arrete_doit_etre_une_fin_de_mois(charger):
     d = charger(base())
     for appel in (lambda: pv.construire_triangle(d, date_arrete="2014-06-15"),
-                  lambda: pv.provisionner(d, pv.mack, date_arrete="2014-06-15"),
                   lambda: pv.ml_individuel(d, date_arrete="2014-06-15")):
         with pytest.raises(ValueError, match="2014-05-31 ou 2014-06-30"):
             appel()
@@ -162,12 +161,8 @@ def test_arrete_posterieur_aux_donnees_signale(charger):
 
 def test_anciennetes_calees_sur_la_date_arrete(charger):
     d = charger(base())
-    with pytest.warns(UserWarning, match="6 mois sur 12"):
-        t = pv.construire_triangle(d, debut=2010, date_arrete="2013-06-30")
+    t = pv.construire_triangle(d, debut=2010, date_arrete="2013-06-30")
     for an in range(2010, 2014):
         for age in range(2013 - an + 1):
             vus = (d["annee_survenance"] == an) & (d["date_paiement"] <= f"{an + age}-06-30")
             assert t.loc[an, age] == pytest.approx(d.loc[vus, "montant"].sum())
-    c = pv.construire_triangle(d, debut=2010, date_arrete="2013-06-30", survenances_comparables=True)
-    vus = (d["annee_survenance"] == 2011) & (d["date_survenance"].dt.month <= 6) & (d["date_paiement"] <= "2012-06-30")
-    assert c.loc[2011, 1] == pytest.approx(d.loc[vus, "montant"].sum())

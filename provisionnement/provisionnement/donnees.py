@@ -301,7 +301,6 @@ def construire_triangle(
     periode: str = "annee",
     valeur: str = "montant",
     cumule: bool = True,
-    survenances_comparables: bool = False,
 ) -> pd.DataFrame:
     """Construit un triangle de développement à partir de la base de règlements.
 
@@ -321,13 +320,11 @@ def construire_triangle(
     valeur : 'montant' (règlements), 'nombre_sinistres' (sinistres ayant reçu un
         premier paiement) ou 'nombre_reglements' (lignes de paiement).
     cumule : True pour un triangle cumulé, False pour un triangle incrémental.
-    survenances_comparables : True pour ne garder, dans chaque période d'origine, que les
-        sinistres survenus pendant ses premiers mois, autant que de mois écoulés dans la
-        période en cours (janvier à juin de chaque année pour un arrêté au 30/06).
 
-    Attention : si l'arrêté tombe en cours de période et que survenances_comparables=False, la
-    dernière ligne projetée vise la période entière, y compris des sinistres pas encore
-    survenus. Pour des provisions à date, utiliser `provisionner`, qui traite ce cas.
+    Arrêté en cours de période (30/06 pour un triangle annuel) : les méthodes projettent la
+    dernière origine jusqu'à l'ultime de la période ENTIÈRE. Sa réserve réunit donc les sinistres
+    survenus à la date d'arrêté et ceux attendus d'ici la fin de la période. Les primes ou
+    expositions à fournir sont celles de la période entière.
 
     Retour
     ------
@@ -336,40 +333,21 @@ def construire_triangle(
     """
     arrete, ecoules = verifier_date_arrete(df, date_arrete, periode)
     longueur = _mois_par_periode(periode)
-    if ecoules < longueur and not survenances_comparables:
-        warnings.warn(f"Arrêté au {arrete:%d/%m/%Y} : la dernière origine n'a que {ecoules} mois sur {longueur}. Son "
-                      "ultime projeté couvrirait la période entière, sinistres futurs compris. Utilise "
-                      "provisionner() pour des provisions à date.", stacklevel=2)
-    return _triangle(df, branche, produit, garantie, nature, debut, arrete, periode, valeur, cumule,
-                     ecoules, survenances_comparables)
-
-
-def _selection(df, branche, produit, garantie, nature, debut, arrete, periode, ecoules, comparables):
-    """Règlements du périmètre, avec p_orig, p_paie et dev calés sur la date d'arrêté."""
-    longueur = _mois_par_periode(periode)
     d = filtrer_reglements(df, branche, produit, garantie, nature, debut, arrete).copy()
-    comparables = comparables and ecoules < longueur
-    if periode == "annee" and not comparables:
+    if d.empty:
+        raise ValueError("Aucune ligne ne correspond aux filtres choisis.")
+    if periode == "annee":
         d["p_orig"] = d["annee_survenance"]   # connue même si la date exacte est illisible
     else:
         d["p_orig"] = _numero(d["date_survenance"], longueur)
         sans_date = d["p_orig"].isna()
         if sans_date.any():
             warnings.warn(f"{int(sans_date.sum())} règlement(s) écarté(s) ({d.loc[sans_date, 'montant'].sum():,.0f}) : "
-                          "date de survenance illisible, mois inconnu.", stacklevel=4)
+                          f"date de survenance illisible, {periode} inconnu.", stacklevel=2)
             d = d[~sans_date]
-        if comparables:
-            d = d[(d["date_survenance"].dt.month - 1) % longueur < ecoules]
-    if d.empty:
-        raise ValueError("Aucune ligne ne correspond aux filtres choisis.")
+    # les périodes de paiement se terminent à la date d'arrêté (30/06 : juillet N-1 à juin N)
     d["p_paie"] = _numero(d["date_paiement"], longueur, longueur - ecoules)
     d["dev"] = (d["p_paie"] - d["p_orig"]).clip(lower=0)
-    return d
-
-
-def _triangle(df, branche, produit, garantie, nature, debut, arrete, periode, valeur, cumule, ecoules, comparables):
-    longueur = _mois_par_periode(periode)
-    d = _selection(df, branche, produit, garantie, nature, debut, arrete, periode, ecoules, comparables)
 
     if valeur == "montant":
         cellule = d.groupby(["p_orig", "dev"])["montant"].sum()
@@ -390,10 +368,18 @@ def _triangle(df, branche, produit, garantie, nature, debut, arrete, periode, va
     age_max = p_fin - origines
     masque = np.arange(n)[None, :] > age_max[:, None]
     tri = tri.mask(masque)
+    if ecoules < longueur and not tri.iloc[-1, 0]:
+        warnings.warn(f"Aucun paiement à date pour la période en cours ({_libelle(p_fin, periode)}, {ecoules} mois) : "
+                      "les méthodes multiplicatives (Chain Ladder, Mack...) lui donnent une réserve nulle. "
+                      "Préfère bornhuetter_ferguson avec des primes, ou une exposition qui ne vient pas de ce triangle.", stacklevel=2)
+    tri.attrs["part_initiale"] = ecoules / longueur   # lue par clark()
     tri.index = [_libelle(p, periode) for p in origines]
     tri.index.name = "origine"
     tri.columns.name = "developpement"
-    return cumuler(tri) if cumule else tri
+    if cumule:
+        part, tri = tri.attrs, cumuler(tri)
+        tri.attrs.update(part)
+    return tri
 
 
 def triangle_taylor_ashe() -> pd.DataFrame:

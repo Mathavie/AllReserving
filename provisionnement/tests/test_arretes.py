@@ -25,59 +25,55 @@ def df():
 
 
 FINS_DE_MOIS = [f"{d:%Y-%m-%d}" for d in pd.date_range("2016-01-01", "2016-12-31", freq="M" if pd.__version__ < "2.2" else "ME")]
-EXPO = {"exposition": "nombre", "sp_a_priori": 200.0}
+PRIMES = pd.Series(3000.0, index=range(2010, 2017))   # prime de l'année entière, S/P de 80 %
+
+
+def nombres(d, arrete):
+    return pv.construire_triangle(d, debut=2010, date_arrete=arrete, valeur="nombre_sinistres")
+
+
 METHODES = {
-    "chain_ladder": (pv.chain_ladder, {}),
-    "mack": (pv.mack, {}),
-    "bornhuetter_ferguson": (pv.bornhuetter_ferguson, EXPO),
-    "benktander": (pv.benktander, EXPO),
-    "loss_ratio": (pv.loss_ratio, EXPO),
-    "cape_cod": (pv.cape_cod, {"exposition": "nombre"}),
-    "cout_moyen": (pv.cout_moyen, {"exposition": "triangle_nombres"}),
-    "separation": (pv.methode_separation, {"exposition": "triangle_nombres"}),
-    "glm": (pv.glm_poisson_surdisperse, {}),
+    "chain_ladder": lambda t, nb: pv.chain_ladder(t),
+    "mack": lambda t, nb: pv.mack(t),
+    "loss_ratio": lambda t, nb: pv.loss_ratio(t, PRIMES, 0.8),
+    "bornhuetter_ferguson": lambda t, nb: pv.bornhuetter_ferguson(t, PRIMES, 0.8),
+    "bf_nombres": lambda t, nb: pv.bornhuetter_ferguson(t, pv.chain_ladder(nb).ultimes, 200),
+    "benktander": lambda t, nb: pv.benktander(t, PRIMES, 0.8),
+    "cape_cod": lambda t, nb: pv.cape_cod(t, PRIMES),
+    "cout_moyen": pv.cout_moyen,
+    "separation": lambda t, nb: pv.methode_separation(t, nombres=nb),
+    "glm": lambda t, nb: pv.glm_poisson_surdisperse(t),
 }
-
-
-def reste_a_payer(df, arrete):
-    """Vraie réserve : versements futurs des sinistres déjà survenus."""
-    return df.loc[(df["date_survenance"] <= arrete) & (df["date_paiement"] > arrete), "montant"].sum()
 
 
 @pytest.mark.parametrize("arrete", FINS_DE_MOIS)
 @pytest.mark.parametrize("nom", METHODES)
-def test_reserve_exacte_des_sinistres_survenus(df, nom, arrete):
-    methode, options = METHODES[nom]
-    r = pv.provisionner(df, methode, debut=2010, date_arrete=arrete, **options)
-    assert r.total == pytest.approx(reste_a_payer(df, arrete), rel=1e-6)
-    assert r.payes.sum() == pytest.approx(df.loc[df["date_paiement"] <= arrete, "montant"].sum())
-
-
-def test_primes_annuelles_au_prorata(df):
-    primes = pd.Series(12 * 250.0, index=range(2010, 2017))   # 250 de prime par mois, S/P de 80 %
-    r = pv.provisionner(df, pv.bornhuetter_ferguson, debut=2010, date_arrete="2016-05-31",
-                        exposition=primes, sp_a_priori=0.8)
-    assert r.total == pytest.approx(reste_a_payer(df, "2016-05-31"))
-    with pytest.raises(ValueError, match="2016"):
-        pv.provisionner(df, pv.bornhuetter_ferguson, debut=2010, date_arrete="2016-05-31",
-                        exposition=primes.iloc[:-1], sp_a_priori=0.8)
-
-
-def test_fin_de_periode_identique_au_calcul_direct(df):
-    direct = pv.mack(pv.construire_triangle(df, debut=2010, date_arrete="2016-12-31"))
-    r = pv.provisionner(df, pv.mack, debut=2010, date_arrete="2016-12-31")
-    pd.testing.assert_frame_equal(r.resume(), direct.resume())
-
-
-def test_simulations_reunies(df):
-    bruit = np.random.default_rng(0).uniform(0.7, 1.3, len(df))   # sans bruit, l'ajustement est parfait
-    df = df.assign(montant=df["montant"] * bruit)
-    r = pv.provisionner(df, pv.bootstrap_odp, debut=2010, date_arrete="2016-06-30", n_sim=300)
-    assert r.simulations.shape == (300, 7) and np.isfinite(r.quantiles()).all()
-    assert list(r.erreur_std.index) == list(range(2010, 2017)) + ["Total"]
+def test_reserve_exacte_annee_en_cours_entiere(df, nom, arrete):
+    """La réserve est tout ce qui reste à payer sur les survenances 2010 à 2016, décembre compris."""
+    r = METHODES[nom](pv.construire_triangle(df, debut=2010, date_arrete=arrete), nombres(df, arrete))
+    reste = df.loc[(df["annee_survenance"] <= 2016) & (df["date_paiement"] > arrete), "montant"].sum()
+    assert r.total == pytest.approx(reste, rel=1e-6)
+    assert r.ultimes.loc[2016] == pytest.approx(12 * 200, rel=1e-6)
 
 
 def test_annee_en_cours_sans_paiement_signalee(df):
     d = df[~((df["annee_survenance"] == 2016) & (df["date_paiement"] <= "2016-02-29"))]
     with pytest.warns(UserWarning, match="Aucun paiement à date"):
-        pv.provisionner(d, pv.chain_ladder, debut=2010, date_arrete="2016-02-29")
+        pv.construire_triangle(d, debut=2010, date_arrete="2016-02-29")
+
+
+@pytest.mark.parametrize("part", [1 / 12, 0.5, 1.0])
+def test_clark_retrouve_sa_propre_courbe(part):
+    """Triangle construit avec une croissance exponentielle connue et une première année partielle."""
+    n, theta, ultime = 8, 1.5, 1000.0
+    j = np.arange(n)
+    g = np.where(j == 0, part * (1 - np.exp(-part / 2 / theta)), 1 - np.exp(-(j + part - 0.5) / theta))
+    t = pd.DataFrame([[ultime * g[k] if k < n - i else np.nan for k in j] for i in range(n)])
+    t.attrs["part_initiale"] = part
+    r = pv.clark(t, forme="weibull")
+    assert r.ultimes.to_numpy() == pytest.approx(ultime, rel=1e-2)
+
+
+def test_part_initiale_transmise_a_clark(df):
+    assert pv.construire_triangle(df, debut=2010, date_arrete="2016-03-31").attrs["part_initiale"] == 0.25
+    assert pv.construire_triangle(df, debut=2010, date_arrete="2016-12-31").attrs["part_initiale"] == 1

@@ -486,7 +486,7 @@ def clark(
     forme: str = "loglogistique",
     age_troncature: Optional[float] = None,
     duree_periode: float = 1.0,
-    age_moyen_initial: float = 0.5,
+    part_initiale: Optional[float] = None,
 ) -> Resultat:
     """Méthode de Clark (2003) : courbe de croissance ajustée par maximum de vraisemblance
     (Poisson sur-dispersé) sur les incréments.
@@ -497,10 +497,17 @@ def clark(
     age_troncature : âge maximal (en périodes) au-delà duquel on ne projette plus.
     duree_periode : durée d'une période en années (1 pour annuel, 0.25 pour trimestriel) ;
         les âges moyens sont pris en milieu de période d'origine.
-    age_moyen_initial : âge moyen des sinistres à la première ancienneté, en périodes. 0.5 pour
-        une première ancienneté d'une période entière ; `provisionner` l'adapte à la date d'arrêté.
+    part_initiale : part de la période d'origine écoulée à la première ancienneté (0.5 pour un
+        triangle annuel arrêté au 30/06). Par défaut, celle notée par `construire_triangle`, ou 1.
     """
     from scipy.optimize import minimize
+
+    part = tri.attrs.get("part_initiale", 1.0) if part_initiale is None else part_initiale
+
+    def croissance(j, om, th):
+        """Part de l'ultime payée à l'ancienneté j (numéro de colonne)."""
+        ages = np.where(j == 0, part / 2, j + part - 0.5) * duree_periode
+        return _courbe(ages, om, th, forme) * np.where(j == 0, part, 1.0)
 
     tri = verifier_triangle(tri)
     x = decumuler(tri).to_numpy()
@@ -508,8 +515,6 @@ def clark(
     obs = ~np.isnan(x)
     cells = np.argwhere(obs)
     y = x[obs]
-    age_fin = (cells[:, 1] + age_moyen_initial) * duree_periode
-    age_deb = np.maximum(cells[:, 1] + age_moyen_initial - 1, 0) * duree_periode
     cape = primes is not None
     P = _serie(primes, tri.index, "Primes").to_numpy() if cape else None
     paye = derniere_diagonale(tri).to_numpy()
@@ -524,7 +529,8 @@ def clark(
 
     def mu_obs(v):
         om, th, ult = unpack(v)
-        g = _courbe(age_fin, om, th, forme) - np.where(cells[:, 1] > 0, _courbe(age_deb, om, th, forme), 0)
+        j = cells[:, 1]
+        g = croissance(j, om, th) - np.where(j > 0, croissance(np.maximum(j - 1, 0), om, th), 0)
         return ult[cells[:, 0]] * g
 
     def nll(v):
@@ -546,14 +552,9 @@ def clark(
     k = len(v)
     phi = np.sum((y - mu) ** 2 / np.maximum(np.abs(mu), 1e-12)) / max(len(y) - k, 1)
 
-    # âge courant de chaque origine et ultime projeté (avec troncature éventuelle)
-    age_cour = (a + age_moyen_initial) * duree_periode
-    g_cour = _courbe(age_cour, om, th, forme)
-    g_fin = 1.0 if age_troncature is None else _courbe(age_troncature * duree_periode, om, th, forme)
-
     def reserves_de(vv):
         o, t, u = unpack(vv)
-        gc = _courbe(age_cour, o, t, forme)
+        gc = croissance(a, o, t)
         gf = np.ones(n) if age_troncature is None else _courbe(np.full(n, age_troncature * duree_periode), o, t, forme)
         return u * (gf - gc)
 
@@ -591,6 +592,6 @@ def clark(
         details=dict(omega=om, theta=th, phi=phi, convergence=opt.success,
                      ultimes_modele=pd.Series(ult, index=tri.index),
                      sp=float(np.exp(v[2])) if cape else None,
-                     cadence=pd.Series(_courbe((np.arange(m) + age_moyen_initial) * duree_periode, om, th, forme),
+                     cadence=pd.Series(croissance(np.arange(m), om, th),
                                        index=tri.columns, name="% développé")),
     )

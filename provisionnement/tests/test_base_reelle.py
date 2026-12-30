@@ -1,6 +1,7 @@
 """Non-régression sur BD Reglements.xlsx (ignoré si le fichier est absent)."""
 import os
 
+import pandas as pd
 import pytest
 
 import provisionnement as pv
@@ -38,17 +39,11 @@ def test_erreur_de_mack_avec_une_annee_sans_paiement(df):
         assert pv.mack(t).erreur_std["Total"] / 1e6 == pytest.approx(229.9, abs=0.1)
 
 
-@pytest.mark.parametrize("branche", ["AUTO", "DAB"])
-def test_arrete_a_mi_annee_proche_du_calcul_trimestriel(df, branche):
-    """Le triangle trimestriel arrêté au 30/06 est complet : il sert de contrôle indépendant."""
-    r = pv.provisionner(df, pv.chain_ladder, branche=branche, date_arrete="2018-06-30")
-    trimestriel = pv.chain_ladder(pv.construire_triangle(df, branche, date_arrete="2018-06-30", periode="trimestre"))
-    assert r.payes.sum() == pytest.approx(trimestriel.payes.sum())
-    assert r.total == pytest.approx(trimestriel.total, rel=0.05)
-
-
-def test_modele_individuel_a_mi_annee(df):
-    r = pv.ml_individuel(df, branche="AUTO", date_arrete="2018-06-30")
-    base = pv.filtrer_reglements(df, "AUTO", date_arrete="2018-06-30")
-    assert r.payes.sum() == pytest.approx(base["montant"].sum())
-    assert len(r.reserves) == 14 and r.reserves.notna().all()
+def test_reserve_a_mi_annee(df):
+    t = pv.construire_triangle(df, "AUTO", date_arrete="2018-06-30")
+    r = pv.chain_ladder(t)
+    paye = pv.filtrer_reglements(df, "AUTO", date_arrete="2018-06-30")["montant"].sum()
+    assert r.payes.sum() == pytest.approx(paye)
+    assert r.total / 1e6 == pytest.approx(5330, abs=1)
+    ind = pv.ml_individuel(df, branche="AUTO", date_arrete="2018-06-30")
+    pd.testing.assert_frame_equal(ind.triangle, t, check_names=False, check_index_type=False, check_column_type=False)

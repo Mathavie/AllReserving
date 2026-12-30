@@ -28,44 +28,42 @@ for branche in ["AUTO", "DAB"]:
     print(f"\n==================== Branche {branche} ====================")
     # Triangle des règlements cumulés : survenances à partir de 2005
     tri = pv.construire_triangle(df, branche=branche, debut=2005, date_arrete=DATE_ARRETE)
+    # Triangle des nombres de sinistres (premier paiement), utile comme mesure d'exposition
+    nb = pv.construire_triangle(df, branche=branche, date_arrete=DATE_ARRETE, valeur="nombre_sinistres")
     print((tri / 1e6).round(0))
-
-    def calculer(methode, **options):
-        """Provisions à la date d'arrêté, sur les seuls sinistres déjà survenus."""
-        return pv.provisionner(df, methode, branche=branche, debut=2005, date_arrete=DATE_ARRETE, **options)
 
     # Sans primes : on prend le nombre ultime de sinistres comme exposition.
     # Le « S/P » devient alors un coût moyen par sinistre. Coût moyen a priori : celui des
     # survenances mûres (toutes sauf les 3 dernières). Remplace-le par ton propre a priori.
-    exposition = calculer(pv.chain_ladder, valeur="nombre_sinistres").ultimes
-    ultimes_cl = calculer(pv.chain_ladder).ultimes
+    exposition = pv.chain_ladder(nb).ultimes
+    ultimes_cl = pv.chain_ladder(tri).ultimes
     cout_moyen_a_priori = ultimes_cl.iloc[:-3].sum() / exposition.iloc[:-3].sum()
 
     resultats = [
         # --- Déterministes
-        calculer(pv.chain_ladder),
-        calculer(pv.chain_ladder, queue="exponentielle"),
-        calculer(pv.loss_ratio, exposition="nombre", sp_a_priori=cout_moyen_a_priori),
-        calculer(pv.bornhuetter_ferguson, exposition="nombre", sp_a_priori=cout_moyen_a_priori),
-        calculer(pv.benktander, exposition="nombre", sp_a_priori=cout_moyen_a_priori),
-        calculer(pv.cape_cod, exposition="nombre"),
-        calculer(pv.london_chain),
-        calculer(pv.moindres_carres_de_vylder),
-        calculer(pv.methode_separation, exposition="triangle_nombres"),
-        calculer(pv.cout_moyen, exposition="triangle_nombres"),
+        pv.chain_ladder(tri),
+        pv.chain_ladder(tri, queue="exponentielle"),
+        pv.loss_ratio(tri, primes=exposition, sp_a_priori=cout_moyen_a_priori),
+        pv.bornhuetter_ferguson(tri, primes=exposition, sp_a_priori=cout_moyen_a_priori),
+        pv.benktander(tri, primes=exposition, sp_a_priori=cout_moyen_a_priori),
+        pv.cape_cod(tri, primes=exposition),
+        pv.london_chain(tri),
+        pv.moindres_carres_de_vylder(tri),
+        pv.methode_separation(tri, nombres=nb),
+        pv.cout_moyen(tri, nb),
         # --- Stochastiques
-        calculer(pv.mack),
-        calculer(pv.merz_wuthrich),
-        calculer(pv.glm_poisson_surdisperse),
-        calculer(pv.glm_gamma),
-        calculer(pv.bootstrap_odp, n_sim=10000),
-        calculer(pv.modele_lognormal),
-        calculer(pv.clark, forme="weibull"),
-        calculer(pv.clark, exposition="nombre", forme="weibull"),
+        pv.mack(tri),
+        pv.merz_wuthrich(tri),
+        pv.glm_poisson_surdisperse(tri),
+        pv.glm_gamma(tri),
+        pv.bootstrap_odp(tri, n_sim=10000),
+        pv.modele_lognormal(tri),
+        pv.clark(tri, forme="weibull"),
+        pv.clark(tri, primes=exposition, forme="weibull"),
         # --- Machine learning
-        calculer(pv.gradient_boosting),
-        calculer(pv.foret_aleatoire),
-        calculer(pv.reseau_neurones),
+        pv.gradient_boosting(tri),
+        pv.foret_aleatoire(tri),
+        pv.reseau_neurones(tri),
         pv.ml_individuel(df, branche=branche, date_arrete=DATE_ARRETE, modele="gbm"),
     ]
     comparaison = pv.comparer_methodes(*resultats)
