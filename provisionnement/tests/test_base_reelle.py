@@ -36,3 +36,19 @@ def test_erreur_de_mack_avec_une_annee_sans_paiement(df):
     t = pv.construire_triangle(df, garantie="Responsabilité civile")
     with pytest.warns(UserWarning, match="cellule"):
         assert pv.mack(t).erreur_std["Total"] / 1e6 == pytest.approx(229.9, abs=0.1)
+
+
+@pytest.mark.parametrize("branche", ["AUTO", "DAB"])
+def test_arrete_a_mi_annee_proche_du_calcul_trimestriel(df, branche):
+    """Le triangle trimestriel arrêté au 30/06 est complet : il sert de contrôle indépendant."""
+    r = pv.provisionner(df, pv.chain_ladder, branche=branche, date_arrete="2018-06-30")
+    trimestriel = pv.chain_ladder(pv.construire_triangle(df, branche, date_arrete="2018-06-30", periode="trimestre"))
+    assert r.payes.sum() == pytest.approx(trimestriel.payes.sum())
+    assert r.total == pytest.approx(trimestriel.total, rel=0.05)
+
+
+def test_modele_individuel_a_mi_annee(df):
+    r = pv.ml_individuel(df, branche="AUTO", date_arrete="2018-06-30")
+    base = pv.filtrer_reglements(df, "AUTO", date_arrete="2018-06-30")
+    assert r.payes.sum() == pytest.approx(base["montant"].sum())
+    assert len(r.reserves) == 14 and r.reserves.notna().all()

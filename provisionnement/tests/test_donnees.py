@@ -145,24 +145,29 @@ def test_total_du_triangle_egal_a_la_base(charger):
             assert t.ffill(axis=1).iloc[:, -1].sum() == pytest.approx(attendu)
 
 
-def test_date_arrete_en_cours_de_periode(charger):
+def test_date_arrete_doit_etre_une_fin_de_mois(charger):
     d = charger(base())
-    options = dict(debut=2010, date_arrete="2014-06-30")
-    with pytest.raises(ValueError, match="2013-12-31"):
-        pv.construire_triangle(d, **options)
-    with pytest.raises(ValueError, match="2013-12-31"):
-        pv.ml_individuel(d, **options)
-    with pytest.warns(UserWarning, match="milieu d'une période"):
-        pv.construire_triangle(d, autoriser_periode_incomplete=True, **options)
-    assert pv.construire_triangle(d, periode="semestre", **options).shape == (9, 9)
-    assert pv.construire_triangle(d, periode="trimestre", **options).shape == (18, 18)
-    with pytest.raises(ValueError, match="2014-06-30"):
-        pv.construire_triangle(d, debut=2010, date_arrete="2014-08-28", periode="trimestre")
+    for appel in (lambda: pv.construire_triangle(d, date_arrete="2014-06-15"),
+                  lambda: pv.provisionner(d, pv.mack, date_arrete="2014-06-15"),
+                  lambda: pv.ml_individuel(d, date_arrete="2014-06-15")):
+        with pytest.raises(ValueError, match="2014-05-31 ou 2014-06-30"):
+            appel()
 
 
-def test_sans_date_arrete_la_derniere_annee_doit_etre_complete(charger):
+def test_arrete_posterieur_aux_donnees_signale(charger):
     d = charger(base())
-    with pytest.raises(ValueError, match="milieu"):
-        pv.construire_triangle(d[d["date_paiement"] <= "2014-08-28"], debut=2010, date_arrete=None)
-    complet = d[d["date_paiement"] <= "2014-12-31"]
-    assert pv.construire_triangle(complet, debut=2010, date_arrete=None).shape == (5, 5)
+    with pytest.warns(UserWarning, match="postérieure"):
+        pv.construire_triangle(d[d["date_paiement"] <= "2014-08-28"], debut=2010, date_arrete="2014-12-31")
+
+
+def test_anciennetes_calees_sur_la_date_arrete(charger):
+    d = charger(base())
+    with pytest.warns(UserWarning, match="6 mois sur 12"):
+        t = pv.construire_triangle(d, debut=2010, date_arrete="2013-06-30")
+    for an in range(2010, 2014):
+        for age in range(2013 - an + 1):
+            vus = (d["annee_survenance"] == an) & (d["date_paiement"] <= f"{an + age}-06-30")
+            assert t.loc[an, age] == pytest.approx(d.loc[vus, "montant"].sum())
+    c = pv.construire_triangle(d, debut=2010, date_arrete="2013-06-30", survenances_comparables=True)
+    vus = (d["annee_survenance"] == 2011) & (d["date_survenance"].dt.month <= 6) & (d["date_paiement"] <= "2012-06-30")
+    assert c.loc[2011, 1] == pytest.approx(d.loc[vus, "montant"].sum())
