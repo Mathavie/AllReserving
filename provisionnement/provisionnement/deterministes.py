@@ -5,6 +5,7 @@ origines, colonnes = anciennetés, NaN dans la partie future) et renvoie un `Res
 """
 from __future__ import annotations
 
+import warnings
 from typing import Optional, Union
 
 import numpy as np
@@ -263,6 +264,63 @@ def cape_cod(
                      cdf=pd.Series(cdf, index=tri.index), decroissance=decroissance)
 
 
+def taux_ecoulement(
+    tri: pd.DataFrame,
+    n_origines: int = 5,
+    bf: bool = False,
+    ultime_a_priori: Optional[float] = None,
+) -> Resultat:
+    """Dernière origine (année en cours) estimée par le taux d'écoulement moyen des origines précédentes.
+
+    Taux d'écoulement d'une origine = cumul payé à l'ancienneté de l'année en cours / ultime
+    de cette origine. On retient la moyenne simple des `n_origines` origines qui précèdent
+    l'année en cours. Leurs ultimes, et toutes leurs réserves, sont ceux de Chain Ladder.
+
+    bf=False : Ultime = Payé / taux moyen. Réagit à l'année en cours, mais amplifie le hasard
+        des premiers paiements quand le taux est faible (début d'année).
+    bf=True : Bornhuetter-Ferguson, Ultime = Payé + a priori x (1 - taux moyen). Stable en début
+        d'année, mais suppose que l'année ressemble aux précédentes.
+    ultime_a_priori : ultime attendu de l'année en cours entière (bf=True). Par défaut, moyenne
+        des ultimes des mêmes origines précédentes, sans tendance.
+
+    Si le taux moyen est nul, Payé / taux n'est pas calculable : la réserve vaut NaN, avec un
+    avertissement.
+    """
+    tri = verifier_triangle(tri)
+    if n_origines < 1:
+        raise ValueError("n_origines doit valoir au moins 1.")
+    if ultime_a_priori is not None and not bf:
+        raise ValueError("ultime_a_priori ne sert qu'avec bf=True.")
+    if len(tri) < 2:
+        raise ValueError("Il faut au moins une origine avant l'année en cours.")
+    ultimes = chain_ladder(tri).ultimes.copy()
+    age = dernier_indice(tri)[-1]
+    precedents = ultimes.iloc[:-1].iloc[-n_origines:]
+    nuls = precedents <= 0
+    if nuls.any():
+        warnings.warn(f"Origine(s) {list(precedents.index[nuls])} écartée(s) du taux d'écoulement moyen : "
+                      "ultime nul ou négatif.", stacklevel=2)
+        precedents = precedents[~nuls]
+        if precedents.empty:
+            raise ValueError("Aucune origine précédente n'a un ultime positif : taux d'écoulement incalculable.")
+    taux = (tri.loc[precedents.index, tri.columns[age]] / precedents).rename("taux d'écoulement")
+    moyen = float(taux.mean())
+    paye = float(tri.iloc[-1, age])
+    a_priori = None
+    if bf:
+        a_priori = float(precedents.mean() if ultime_a_priori is None else ultime_a_priori)
+        ultimes.iloc[-1] = paye + a_priori * (1 - moyen)
+    elif moyen > 0:
+        ultimes.iloc[-1] = paye / moyen
+    else:
+        warnings.warn(f"Taux d'écoulement moyen nul à l'ancienneté de l'origine {tri.index[-1]} : réserve "
+                      "non calculable (NaN). Utilise bf=True.", stacklevel=2)
+        ultimes.iloc[-1] = np.nan
+    nom = f"Taux d'écoulement ({len(taux)} ans)" if tri.index.dtype.kind == "i" else f"Taux d'écoulement ({len(taux)} périodes)"
+    return _resultat(nom + (" + BF" if bf else ""), tri, ultimes,
+                     taux=taux, taux_moyen=moyen, ultime_a_priori=a_priori)
+
+
 # ======================================================================
 # Autres méthodes déterministes
 # ======================================================================
@@ -383,7 +441,8 @@ def cout_moyen(
     with np.errstate(divide="ignore", invalid="ignore"):
         moy = tri_m / tri_n.where(tri_n > 0)
     moy = moy.ffill(axis=1).where(tri_m.notna())
-    moy.iloc[:, 0] = moy.iloc[:, 0].fillna(np.nanmean(moy.iloc[:, 0]))
+    depart = moy.iloc[:, 0].mean()   # NaN si aucune origine n'a de sinistre payé à la première ancienneté
+    moy.iloc[:, 0] = moy.iloc[:, 0].fillna(0.0 if np.isnan(depart) else depart)
     cl_c = chain_ladder(moy, methode_facteurs, queue=queue_couts)
     ult = cl_n.ultimes * cl_c.ultimes
     return _resultat("Coût moyen", tri_m, ult,

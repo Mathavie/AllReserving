@@ -47,3 +47,10 @@ def test_reserve_a_mi_annee(df):
     assert r.total / 1e6 == pytest.approx(5330, abs=1)
     ind = pv.ml_individuel(df, branche="AUTO", date_arrete="2018-06-30")
     pd.testing.assert_frame_equal(ind.triangle, t, check_names=False, check_index_type=False, check_column_type=False)
+
+
+@pytest.mark.parametrize("arrete, taux, bf", [("2018-06-30", 4022, 1823), ("2018-12-31", 3751, 2326)])
+def test_ultime_2018_par_taux_ecoulement(df, arrete, taux, bf):
+    t = pv.construire_triangle(df, "AUTO", date_arrete=arrete)
+    assert pv.taux_ecoulement(t).ultimes[2018] / 1e6 == pytest.approx(taux, abs=1)
+    assert pv.taux_ecoulement(t, bf=True).ultimes[2018] / 1e6 == pytest.approx(bf, abs=1)

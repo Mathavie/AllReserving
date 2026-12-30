@@ -65,6 +65,9 @@ for branche in ["AUTO", "DAB"]:
         pv.foret_aleatoire(tri),
         pv.reseau_neurones(tri),
         pv.ml_individuel(df, branche=branche, date_arrete=DATE_ARRETE, modele="gbm"),
+        # --- Année en cours : taux d'écoulement moyen des 5 années précédentes
+        pv.taux_ecoulement(tri),
+        pv.taux_ecoulement(tri, bf=True),
     ]
     comparaison = pv.comparer_methodes(*resultats)
     affichage = comparaison[["Réserve", "Erreur std"]] / 1e6
