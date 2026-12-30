@@ -29,13 +29,19 @@ res.details         # facteurs, sigma², etc.
 
 | Fonction | Rôle |
 |---|---|
-| `charger_reglements(chemin)` | Lit l'Excel, convertit les dates, ajoute `branche_code` (AUTO / DAB) et `delai_declaration` |
+| `charger_reglements(chemin)` | Lit l'Excel ou le CSV, convertit dates et montants, ajoute `branche_code` (AUTO / DAB / INCONNU) et `delai_declaration`. Les lignes illisibles sont comptées et écartées, avec une erreur au-delà de 1 % (`seuil_rejet`) |
 | `construire_triangle(df, branche, produit, garantie, nature, debut=2005, date_arrete="2018-12-31", periode="annee", valeur="montant", cumule=True)` | Triangle de développement. `periode` = `annee`, `semestre` ou `trimestre`. `valeur` = `montant`, `nombre_sinistres` ou `nombre_reglements` |
 | `cumuler(tri)` / `decumuler(tri)` | Passage incrémental et cumulé |
 | `triangle_taylor_ashe()` | Triangle de référence (Mack 1993), utile pour vérifier |
 | `comparer_methodes(*resultats, par_origine=False)` | Tableau comparatif des méthodes |
 
 Par défaut, on prend les survenances de 2005 à 2018, arrêtées au 31/12/2018. Les paiements ne sont observés que depuis 2005, et 2019 n'est connu que jusqu'au 28 août.
+
+**Filtres :** `produit="Automobile"` ne prend que ce libellé exact. Si le libellé n'existe pas tel quel, il est cherché comme morceau de libellé, avec un avertissement qui liste les libellés retenus. `"*Automobile*"` prend tous les libellés qui contiennent le mot.
+
+**Date d'arrêté :** elle doit être une fin de période (31/12 pour un triangle annuel). Sinon la dernière diagonale est incomplète et la réserve fausse : une erreur est levée, sauf avec `autoriser_periode_incomplete=True`.
+
+**Autres branches :** `charger_reglements(chemin, correspondance_branches={"Transport": "TRANSPORT"})` donne un code aux libellés non reconnus.
 
 ## Méthodes déterministes (`deterministes.py`)
 
@@ -52,7 +58,7 @@ Par défaut, on prend les survenances de 2005 à 2018, arrêtées au 31/12/2018.
 | `methode_separation(tri, nombres=None, inflation_future=None)` | Séparation arithmétique de Taylor (inflation calendaire) |
 | `cout_moyen(tri_montants, tri_nombres)` | Fréquence × coût moyen |
 
-**Sans primes :** il suffit de passer une exposition à la place, par exemple le nombre ultime de sinistres (`pv.chain_ladder(tri_nombres).ultimes`). Le « S/P » devient alors un coût moyen par sinistre.
+**Sans primes :** il suffit de passer une exposition à la place, par exemple le nombre ultime de sinistres (`pv.chain_ladder(tri_nombres).ultimes`). Le « S/P » devient alors un coût moyen par sinistre. L'index doit être celui du triangle : une origine sans valeur provoque une erreur.
 
 ## Méthodes stochastiques (`stochastiques.py`)
 
@@ -77,6 +83,13 @@ Par défaut, on prend les survenances de 2005 à 2018, arrêtées au 31/12/2018.
 | `ml_individuel(df, branche, modele="gbm")` | Sinistre par sinistre : un modèle par horizon prédit les paiements futurs à partir du produit, de la garantie, du délai de déclaration et de l'historique de paiements. Les sinistres pas encore payés (tardifs) sont ajoutés de façon agrégée |
 
 `n_boot > 0` rééchantillonne les observations pour mesurer l'incertitude d'estimation des modèles ML.
+
+## Tests automatiques
+
+```bash
+pip install pytest
+python -m pytest provisionnement/tests
+```
 
 ## Vérifications faites
 
