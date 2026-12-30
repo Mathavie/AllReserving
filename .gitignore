@@ -1,7 +1,7 @@
-# Données et résultats (confidentiels)
-*.xlsx
-*.xls
-*.csv
+# Exports du notebook
+resultats_AUTO_*.xlsx
+resultats_DAB_*.xlsx
+resultats_TOUTES_*.xlsx
 __pycache__/
 *.pyc
 .ipynb_checkpoints/

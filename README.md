@@ -9,7 +9,8 @@ Chaque méthode est une fonction appelable sur un triangle de développement.
 
 ## Données
 
-Le fichier `BD Reglements.xlsx` et les résultats chiffrés ne sont pas versionnés, car ils contiennent des données de sinistres et de polices. Placez le fichier Excel à la racine du dépôt pour lancer le notebook ou l'exemple. Pensez à effacer les sorties du notebook avant chaque commit.
+* `BD Reglements.xlsx` : base des règlements (environ 40 000 paiements, branches Automobile et Dommages aux biens), lue par le notebook et l'exemple
+* `resultats_provisionnement.xlsx` : résultats de toutes les méthodes au 31/12/2018, produits par `provisionnement/exemple.py`
 
 ## Installation
 
