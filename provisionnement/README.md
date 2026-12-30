@@ -1,0 +1,95 @@
+# Bibliothèque `provisionnement`
+
+Chaque méthode de provisionnement est **une fonction** : on lui passe un triangle et elle renvoie un objet `Resultat`.
+
+## Installation
+
+```bash
+cd AllReserving
+pip install -r provisionnement/requirements.txt
+python provisionnement/exemple.py      # lance toutes les méthodes sur les 2 branches
+```
+
+## Utilisation en 5 lignes
+
+```python
+import sys; sys.path.insert(0, "provisionnement")
+import provisionnement as pv
+
+df  = pv.charger_reglements("BD Reglements.xlsx")
+tri = pv.construire_triangle(df, branche="AUTO")      # ou "DAB"
+res = pv.mack(tri)
+
+res.resume()        # Payé, Ultime, Réserve, Erreur std, CV par année de survenance + Total
+res.total           # réserve totale
+res.details         # facteurs, sigma², etc.
+```
+
+## Données et triangles
+
+| Fonction | Rôle |
+|---|---|
+| `charger_reglements(chemin)` | Lit l'Excel, convertit les dates, ajoute `branche_code` (AUTO / DAB) et `delai_declaration` |
+| `construire_triangle(df, branche, produit, garantie, nature, debut=2005, date_arrete="2018-12-31", periode="annee", valeur="montant", cumule=True)` | Triangle de développement. `periode` = `annee`, `semestre` ou `trimestre`. `valeur` = `montant`, `nombre_sinistres` ou `nombre_reglements` |
+| `cumuler(tri)` / `decumuler(tri)` | Passage incrémental et cumulé |
+| `triangle_taylor_ashe()` | Triangle de référence (Mack 1993), utile pour vérifier |
+| `comparer_methodes(*resultats, par_origine=False)` | Tableau comparatif des méthodes |
+
+Par défaut, on prend les survenances de 2005 à 2018, arrêtées au 31/12/2018. Les paiements ne sont observés que depuis 2005, et 2019 n'est connu que jusqu'au 28 août.
+
+## Méthodes déterministes (`deterministes.py`)
+
+| Fonction | Méthode |
+|---|---|
+| `chain_ladder(tri, methode_facteurs="ponderee", n_periodes=None, queue=None)` | Chain Ladder. Facteurs : `ponderee`, `simple`, `geometrique` ou `regression`. Queue : nombre, `exponentielle` ou `puissance_inverse` |
+| `facteurs_developpement(tri, ...)`, `facteur_queue(facteurs, ...)` | Facteurs de développement et facteur de queue |
+| `loss_ratio(tri, primes, sp_a_priori)` | S/P a priori |
+| `bornhuetter_ferguson(tri, primes, sp_a_priori)` | Bornhuetter-Ferguson |
+| `benktander(tri, primes, sp_a_priori, iterations=2)` | Benktander-Hovinen (BF itéré) |
+| `cape_cod(tri, primes, decroissance=1.0)` | Cape Cod (Stanard-Bühlmann), avec une version généralisée si `decroissance` < 1 |
+| `london_chain(tri)` | London Chain (Benjamin-Eagles) |
+| `moindres_carres_de_vylder(tri)` | Moindres carrés de De Vylder |
+| `methode_separation(tri, nombres=None, inflation_future=None)` | Séparation arithmétique de Taylor (inflation calendaire) |
+| `cout_moyen(tri_montants, tri_nombres)` | Fréquence × coût moyen |
+
+**Sans primes :** il suffit de passer une exposition à la place, par exemple le nombre ultime de sinistres (`pv.chain_ladder(tri_nombres).ultimes`). Le « S/P » devient alors un coût moyen par sinistre.
+
+## Méthodes stochastiques (`stochastiques.py`)
+
+| Fonction | Méthode |
+|---|---|
+| `mack(tri)` | Mack (1993) : MSEP par origine et totale, risque de processus et risque d'estimation |
+| `merz_wuthrich(tri)` | Incertitude à un an du boni/mali (CDR), pour Solvabilité II |
+| `glm(tri, famille="poisson" ou "gamma")` | GLM à lien log sur les incréments, avec erreur de prédiction analytique |
+| `glm_poisson_surdisperse(tri)`, `glm_gamma(tri)` | Raccourcis |
+| `bootstrap_odp(tri, n_sim=10000, processus="gamma")` | Bootstrap d'England & Verrall. `res.quantiles()` donne les VaR 75 %, 90 % et 99,5 % |
+| `modele_lognormal(tri)` | Modèle log-normal de Kremer |
+| `clark(tri, primes=None, forme="loglogistique" ou "weibull")` | Clark (2003) : LDF, ou Cape Cod si on fournit des primes |
+
+## Machine learning (`machine_learning.py`)
+
+| Fonction | Méthode |
+|---|---|
+| `gradient_boosting(tri, n_boot=0)` | Gradient boosting sur les taux de développement |
+| `foret_aleatoire(tri, n_boot=0)` | Forêt aléatoire |
+| `reseau_neurones(tri, n_boot=0)` | Réseau de neurones (MLP) |
+| `ml_triangle(tri, modele, variables, borner=True, n_boot=0)` | Version générique, qui accepte aussi n'importe quel estimateur scikit-learn |
+| `ml_individuel(df, branche, modele="gbm")` | Sinistre par sinistre : un modèle par horizon prédit les paiements futurs à partir du produit, de la garantie, du délai de déclaration et de l'historique de paiements. Les sinistres pas encore payés (tardifs) sont ajoutés de façon agrégée |
+
+`n_boot > 0` rééchantillonne les observations pour mesurer l'incertitude d'estimation des modèles ML.
+
+## Vérifications faites
+
+Sur le triangle de Taylor-Ashe :
+* Chain Ladder = 18 680 856 (valeur publiée)
+* Mack, erreur std = 2 447 095 (valeur publiée)
+* GLM ODP, erreur = 2 945 646 (publié : environ 2 946 000)
+* Merz-Wüthrich = 1 779 242 (environ 1 778 968 dans le package R ChainLadder ; le petit écart vient de l'extrapolation du dernier sigma²)
+* Gradient boosting avec la seule ancienneté = Chain Ladder
+
+## Limites à connaître
+
+* Le fichier ne contient pas de primes : BF, Cape Cod et Loss Ratio utilisent une exposition de remplacement.
+* Le fichier ne contient pas de charges dossier/dossier : Munich Chain Ladder et les méthodes sur les sinistres déclarés ne sont pas applicables.
+* Le modèle log-normal est instable ici, car la queue est faite de petits incréments, parfois négatifs, qui sont exclus du modèle.
+* Les modèles ML sur triangle n'ont que 91 observations par branche. Ils servent de point de comparaison, pas de référence.

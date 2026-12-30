@@ -1,0 +1,88 @@
+"""Exemple d'utilisation de la bibliothèque `provisionnement` sur BD Reglements.xlsx.
+
+Lancer depuis le dossier AllReserving :
+    python provisionnement/exemple.py
+Les résultats sont affichés et enregistrés dans resultats_provisionnement.xlsx.
+"""
+import os
+import sys
+import warnings
+
+import pandas as pd
+
+ICI = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, ICI)
+import provisionnement as pv  # noqa: E402
+
+warnings.filterwarnings("ignore")
+pd.set_option("display.width", 200)
+pd.set_option("display.float_format", "{:,.0f}".format)
+
+FICHIER = os.path.join(ICI, "..", "BD Reglements.xlsx")
+SORTIE = os.path.join(ICI, "..", "resultats_provisionnement.xlsx")
+
+# 1. Données
+df = pv.charger_reglements(FICHIER)
+
+feuilles = {}
+for branche in ["AUTO", "DAB"]:
+    print(f"\n==================== Branche {branche} ====================")
+    # Triangle des règlements cumulés : survenances 2005-2018, arrêté au 31/12/2018
+    tri = pv.construire_triangle(df, branche=branche, debut=2005, date_arrete="2018-12-31")
+    # Triangle des nombres de sinistres (premier paiement), utile comme mesure d'exposition
+    nb = pv.construire_triangle(df, branche=branche, valeur="nombre_sinistres")
+    print((tri / 1e6).round(0))
+
+    # Sans primes : on prend le nombre ultime de sinistres comme exposition.
+    # Le « S/P » devient alors un coût moyen par sinistre. Coût moyen a priori : celui des
+    # survenances mûres (toutes sauf les 3 dernières). Remplace-le par ton propre a priori.
+    exposition = pv.chain_ladder(nb).ultimes
+    ultimes_cl = pv.chain_ladder(tri).ultimes
+    cout_moyen_a_priori = ultimes_cl.iloc[:-3].sum() / exposition.iloc[:-3].sum()
+
+    resultats = [
+        # --- Déterministes
+        pv.chain_ladder(tri),
+        pv.chain_ladder(tri, queue="exponentielle"),
+        pv.loss_ratio(tri, primes=exposition, sp_a_priori=cout_moyen_a_priori),
+        pv.bornhuetter_ferguson(tri, primes=exposition, sp_a_priori=cout_moyen_a_priori),
+        pv.benktander(tri, primes=exposition, sp_a_priori=cout_moyen_a_priori),
+        pv.cape_cod(tri, primes=exposition),
+        pv.london_chain(tri),
+        pv.moindres_carres_de_vylder(tri),
+        pv.methode_separation(tri, nombres=nb),
+        pv.cout_moyen(tri, nb),
+        # --- Stochastiques
+        pv.mack(tri),
+        pv.merz_wuthrich(tri),
+        pv.glm_poisson_surdisperse(tri),
+        pv.glm_gamma(tri),
+        pv.bootstrap_odp(tri, n_sim=10000),
+        pv.modele_lognormal(tri),
+        pv.clark(tri, forme="weibull"),
+        pv.clark(tri, primes=exposition, forme="weibull"),
+        # --- Machine learning
+        pv.gradient_boosting(tri),
+        pv.foret_aleatoire(tri),
+        pv.reseau_neurones(tri),
+        pv.ml_individuel(df, branche=branche, modele="gbm"),
+    ]
+    comparaison = pv.comparer_methodes(*resultats)
+    affichage = comparaison[["Réserve", "Erreur std"]] / 1e6
+    affichage["CV"] = (comparaison["CV"] * 100).map(lambda v: "" if pd.isna(v) else f"{v:.0f} %")
+    print("\nRéserves en millions :")
+    print(affichage.round(0).to_string())
+
+    boot = resultats[14]
+    print("\nQuantiles de la réserve totale (bootstrap ODP) :")
+    print(boot.quantiles())
+
+    feuilles[f"{branche}_triangle"] = tri
+    feuilles[f"{branche}_comparaison"] = comparaison
+    feuilles[f"{branche}_par_origine"] = pv.comparer_methodes(*resultats, par_origine=True)
+    feuilles[f"{branche}_mack"] = resultats[10].resume()
+
+with pd.ExcelWriter(SORTIE) as xl:
+    for nom, t in feuilles.items():
+        t.to_excel(xl, sheet_name=nom[:31])
+print(f"\nRésultats enregistrés dans {os.path.abspath(SORTIE)}")
