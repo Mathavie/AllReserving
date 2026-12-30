@@ -40,7 +40,7 @@ class Resultat:
     @property
     def total(self) -> float:
         """Provision totale."""
-        return float(self.reserves.sum())
+        return float(self.reserves.sum(skipna=False))
 
     def resume(self) -> pd.DataFrame:
         """Tableau récapitulatif par année d'origine avec une ligne Total."""
@@ -49,7 +49,7 @@ class Resultat:
             "Ultime": self.ultimes,
             "Réserve": self.reserves,
         })
-        tot = df.sum().to_frame("Total").T
+        tot = df.sum(skipna=False).to_frame("Total").T
         df = pd.concat([df, tot])
         if self.erreur_std is not None:
             es = self.erreur_std.reindex(df.index)
@@ -124,14 +124,27 @@ def completer_par_facteurs(tri: pd.DataFrame, facteurs: np.ndarray) -> pd.DataFr
 
 
 def _serie(valeurs, index, nom=None) -> pd.Series:
-    """Convertit un scalaire, une liste, un dict ou une Series en Series indexée par origine."""
-    if isinstance(valeurs, pd.Series):
-        return valeurs.reindex(index).astype(float).rename(nom)
+    """Convertit un scalaire, une liste, un dict ou une Series en Series indexée par origine.
+
+    Lève une ValueError si une origine du triangle n'a pas de valeur : sinon elle serait
+    ignorée dans les totaux et la réserve serait sous-estimée sans avertissement.
+    """
     if isinstance(valeurs, dict):
-        return pd.Series(valeurs).reindex(index).astype(float).rename(nom)
-    if np.isscalar(valeurs):
-        return pd.Series(float(valeurs), index=index, name=nom)
-    return pd.Series(np.asarray(valeurs, dtype=float), index=index, name=nom)
+        valeurs = pd.Series(valeurs)
+    if isinstance(valeurs, pd.Series):
+        s = valeurs.reindex(index).astype(float).rename(nom)
+    elif np.isscalar(valeurs):
+        s = pd.Series(float(valeurs), index=index, name=nom)
+    else:
+        s = pd.Series(np.asarray(valeurs, dtype=float), index=index, name=nom)
+    if s.isna().any():
+        manquantes = [repr(o) for o in s.index[s.isna()]]
+        message = f"{nom or 'Valeurs'} : aucune valeur pour les origines {', '.join(manquantes)}."
+        if isinstance(valeurs, pd.Series):
+            message += (f" Index fourni : {[repr(o) for o in valeurs.index[:3]]}... ; il doit être"
+                        " identique à celui du triangle (même type : 2018 et '2018' sont différents).")
+        raise ValueError(message)
+    return s
 
 
 def comparer_methodes(*resultats: Resultat, par_origine: bool = False) -> pd.DataFrame:
@@ -142,7 +155,8 @@ def comparer_methodes(*resultats: Resultat, par_origine: bool = False) -> pd.Dat
     """
     if par_origine:
         d = pd.DataFrame({r.methode: r.reserves for r in resultats})
-        return pd.concat([d, d.sum().to_frame("Total").T])
+        total = pd.DataFrame({r.methode: r.total for r in resultats}, index=["Total"])
+        return pd.concat([d, total])
     lignes = []
     for r in resultats:
         es = None

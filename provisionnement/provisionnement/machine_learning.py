@@ -21,7 +21,7 @@ import numpy as np
 import pandas as pd
 
 from .base import Resultat, cumuler, derniere_diagonale, dernier_indice, verifier_triangle
-from .donnees import filtrer_reglements
+from .donnees import filtrer_reglements, verifier_date_arrete
 
 
 # ======================================================================
@@ -261,6 +261,7 @@ def ml_individuel(
     date_arrete: str = "2018-12-31",
     modele="gbm",
     graine: Optional[int] = 42,
+    autoriser_periode_incomplete: bool = False,
     **params,
 ) -> Resultat:
     """Provisionnement ligne à ligne (sinistre par sinistre) par apprentissage automatique.
@@ -275,8 +276,10 @@ def ml_individuel(
     (premiers paiements de l'année j+1) / (cumul payé en j), puis développée comme les
     sinistres connus.
 
-    Le résultat est agrégé par année de survenance (annuel uniquement).
+    Le résultat est agrégé par année de survenance (annuel uniquement). La date d'arrêté doit
+    donc être une fin d'année, sauf si `autoriser_periode_incomplete` vaut True.
     """
+    verifier_date_arrete(df, date_arrete, "annee", autoriser_periode_incomplete)
     d = filtrer_reglements(df, branche, produit, garantie, None, debut, date_arrete)
     derniere = pd.Timestamp(date_arrete).year
     debut = debut or int(d["annee_survenance"].min())

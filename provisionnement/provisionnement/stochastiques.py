@@ -32,9 +32,18 @@ def _paires(tri: pd.DataFrame):
 
 def _sigma2_mack(tri: pd.DataFrame, f: np.ndarray) -> np.ndarray:
     """Paramètres de variance sigma_j^2 de Mack, avec l'extrapolation de Mack (1993)
-    pour les colonnes ayant moins de deux observations."""
+    pour les colonnes ayant moins de deux observations.
+
+    Les cellules de cumul nul sont écartées : leur facteur individuel est infini et rendait
+    toute la colonne incalculable. S'il ne reste pas assez de données en première colonne,
+    sigma^2 vaut NaN plutôt que 0, pour ne pas afficher une erreur sous-estimée."""
     c = tri.to_numpy()
     ok = _paires(tri)
+    nulles = ok & (c[:, :-1] == 0)
+    if nulles.any():
+        warnings.warn(f"Mack : {int(nulles.sum())} cellule(s) de cumul nul écartée(s) du calcul de la variance "
+                      f"(origines {[tri.index[i] for i in np.where(nulles.any(axis=1))[0]]}).", stacklevel=3)
+        ok = ok & ~nulles
     m = c.shape[1] - 1
     s2 = np.full(m, np.nan)
     for j in range(m):
@@ -48,8 +57,6 @@ def _sigma2_mack(tri: pd.DataFrame, f: np.ndarray) -> np.ndarray:
                 s2[j] = min(s2[j - 1] ** 2 / s2[j - 2], s2[j - 2], s2[j - 1])
             elif j >= 1:
                 s2[j] = s2[j - 1]
-            else:
-                s2[j] = 0.0
     return s2
 
 
@@ -501,7 +508,7 @@ def clark(
     age_fin = (cells[:, 1] + 0.5) * duree_periode
     age_deb = np.maximum(cells[:, 1] - 0.5, 0) * duree_periode
     cape = primes is not None
-    P = _serie(primes, tri.index).to_numpy() if cape else None
+    P = _serie(primes, tri.index, "Primes").to_numpy() if cape else None
     paye = derniere_diagonale(tri).to_numpy()
 
     def unpack(v):

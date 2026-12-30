@@ -230,7 +230,7 @@ def benktander(
     tri = verifier_triangle(tri)
     cl = chain_ladder(tri, methode_facteurs, queue=queue, facteurs=facteurs)
     cdf = _cdf_par_origine(tri, cl.details["facteurs"], cl.details["facteur_queue"])
-    u = _serie(primes, tri.index) * _serie(sp_a_priori, tri.index)
+    u = _serie(primes, tri.index, "Primes") * _serie(sp_a_priori, tri.index, "S/P")
     for _ in range(iterations):
         u = cl.payes + (1 - 1 / cdf) * u
     return _resultat(f"Benktander (k={iterations})", tri, u, cdf=cdf, iterations=iterations)
@@ -333,9 +333,9 @@ def methode_separation(
     if nombres is None:
         nu = np.ones(n)
     elif isinstance(nombres, pd.DataFrame):
-        nu = chain_ladder(nombres).ultimes.to_numpy()
+        nu = _serie(chain_ladder(nombres).ultimes, tri.index, "Nombres").to_numpy()
     else:
-        nu = _serie(nombres, tri.index).to_numpy()
+        nu = _serie(nombres, tri.index, "Nombres").to_numpy()
     x = decumuler(tri).to_numpy()[:, :n] / nu[:, None]
     m = tri.shape[1]
     if m != n:
