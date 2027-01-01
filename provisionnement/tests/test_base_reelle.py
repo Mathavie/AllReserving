@@ -1,6 +1,7 @@
 """Non-régression sur BD Reglements.xlsx (ignoré si le fichier est absent)."""
 import os
 
+import pandas as pd
 import pytest
 
 import provisionnement as pv
@@ -36,3 +37,20 @@ def test_erreur_de_mack_avec_une_annee_sans_paiement(df):
     t = pv.construire_triangle(df, garantie="Responsabilité civile")
     with pytest.warns(UserWarning, match="cellule"):
         assert pv.mack(t).erreur_std["Total"] / 1e6 == pytest.approx(229.9, abs=0.1)
+
+
+def test_reserve_a_mi_annee(df):
+    t = pv.construire_triangle(df, "AUTO", date_arrete="2018-06-30")
+    r = pv.chain_ladder(t)
+    paye = pv.filtrer_reglements(df, "AUTO", date_arrete="2018-06-30")["montant"].sum()
+    assert r.payes.sum() == pytest.approx(paye)
+    assert r.total / 1e6 == pytest.approx(5330, abs=1)
+    ind = pv.ml_individuel(df, branche="AUTO", date_arrete="2018-06-30")
+    pd.testing.assert_frame_equal(ind.triangle, t, check_names=False, check_index_type=False, check_column_type=False)
+
+
+@pytest.mark.parametrize("arrete, taux, bf", [("2018-06-30", 4022, 1823), ("2018-12-31", 3751, 2326)])
+def test_ultime_2018_par_taux_ecoulement(df, arrete, taux, bf):
+    t = pv.construire_triangle(df, "AUTO", date_arrete=arrete)
+    assert pv.taux_ecoulement(t).ultimes[2018] / 1e6 == pytest.approx(taux, abs=1)
+    assert pv.taux_ecoulement(t, bf=True).ultimes[2018] / 1e6 == pytest.approx(bf, abs=1)

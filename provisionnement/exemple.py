@@ -17,6 +17,7 @@ pd.set_option("display.width", 200)
 pd.set_option("display.float_format", "{:,.0f}".format)
 
 FICHIER = os.path.join(ICI, "..", "BD Reglements.xlsx")
+DATE_ARRETE = "2018-12-31"   # n'importe quelle fin de mois
 SORTIE = os.path.join(ICI, "..", "resultats_provisionnement.xlsx")
 
 # 1. Données
@@ -25,10 +26,10 @@ df = pv.charger_reglements(FICHIER)
 feuilles = {}
 for branche in ["AUTO", "DAB"]:
     print(f"\n==================== Branche {branche} ====================")
-    # Triangle des règlements cumulés : survenances 2005-2018, arrêté au 31/12/2018
-    tri = pv.construire_triangle(df, branche=branche, debut=2005, date_arrete="2018-12-31")
+    # Triangle des règlements cumulés : survenances à partir de 2005
+    tri = pv.construire_triangle(df, branche=branche, debut=2005, date_arrete=DATE_ARRETE)
     # Triangle des nombres de sinistres (premier paiement), utile comme mesure d'exposition
-    nb = pv.construire_triangle(df, branche=branche, valeur="nombre_sinistres")
+    nb = pv.construire_triangle(df, branche=branche, date_arrete=DATE_ARRETE, valeur="nombre_sinistres")
     print((tri / 1e6).round(0))
 
     # Sans primes : on prend le nombre ultime de sinistres comme exposition.
@@ -63,7 +64,10 @@ for branche in ["AUTO", "DAB"]:
         pv.gradient_boosting(tri),
         pv.foret_aleatoire(tri),
         pv.reseau_neurones(tri),
-        pv.ml_individuel(df, branche=branche, modele="gbm"),
+        pv.ml_individuel(df, branche=branche, date_arrete=DATE_ARRETE, modele="gbm"),
+        # --- Année en cours : taux d'écoulement moyen des 5 années précédentes
+        pv.taux_ecoulement(tri),
+        pv.taux_ecoulement(tri, bf=True),
     ]
     comparaison = pv.comparer_methodes(*resultats)
     affichage = comparaison[["Réserve", "Erreur std"]] / 1e6

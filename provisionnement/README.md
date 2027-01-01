@@ -39,7 +39,27 @@ Par défaut, on prend les survenances de 2005 à 2018, arrêtées au 31/12/2018.
 
 **Filtres :** `produit="Automobile"` ne prend que ce libellé exact. Si le libellé n'existe pas tel quel, il est cherché comme morceau de libellé, avec un avertissement qui liste les libellés retenus. `"*Automobile*"` prend tous les libellés qui contiennent le mot.
 
-**Date d'arrêté :** elle doit être une fin de période (31/12 pour un triangle annuel). Sinon la dernière diagonale est incomplète et la réserve fausse : une erreur est levée, sauf avec `autoriser_periode_incomplete=True`.
+**Date d'arrêté :** toute fin de mois est acceptée, les autres dates sont refusées. Pour chaque survenance, seuls les paiements versés jusqu'à cette date comptent, et les anciennetés sont calées sur elle : 6, 18, 30... mois pour un arrêté au 30/06.
+
+**Ce que couvre la réserve en cours d'année :** l'année en cours est projetée jusqu'à son ultime sur douze mois. La réserve est donc un montant unique, qui réunit :
+
+* le reste à payer des sinistres survenus à la date d'arrêté ;
+* le coût des sinistres attendus d'ici le 31/12, pas encore survenus.
+
+Elle est plus élevée qu'une provision pour sinistres à payer, qui ne porte que sur les sinistres survenus. Au 31/12, les deux coïncident. Les primes ou expositions à fournir sont celles de l'année entière. En début d'année, l'année en cours a peu de paiements : Chain Ladder y est très instable. Bornhuetter-Ferguson est préférable, à condition d'utiliser des primes ou une exposition fixée à l'avance : le nombre ultime de sinistres tiré du triangle est aussi instable que Chain Ladder.
+
+**Année en cours par les taux d'écoulement :** le taux d'écoulement d'une année est son cumul payé à la même ancienneté, divisé par son ultime. `taux_ecoulement(tri)` divise le payé de l'année en cours par la moyenne des taux des 5 années précédentes. `taux_ecoulement(tri, bf=True)` calcule plutôt payé + ultime attendu × (1 - taux moyen), l'ultime attendu étant la moyenne des 5 ultimes précédents. Ces deux calculs n'ont pas besoin de primes.
+
+Sur les arrêtés mensuels de 2010 à 2018 de la base Auto, l'erreur médiane sur l'ultime de l'année en cours est :
+
+| Mois d'arrêté | Chain Ladder | Taux d'écoulement | Taux d'écoulement + BF |
+|---|---|---|---|
+| janvier à mars | 83 % | 90 % | 33 % |
+| avril à juin | 59 % | 70 % | 33 % |
+| juillet à septembre | 36 % | 36 % | 28 % |
+| octobre à décembre | 27 % | 27 % | 27 % |
+
+L'ultime de référence est celui de Chain Ladder au 31/07/2019, encore incertain pour les survenances récentes. Diviser par le taux ne stabilise donc pas le début d'année. La version BF le fait, mais elle suit mal une hausse : pour 2018, elle donne 1 823 M au 30/06 contre 3 839 M de référence. `ultime_a_priori` permet de fournir un meilleur ultime attendu. En DAB, les années sont trop irrégulières pour qu'une de ces méthodes soit fiable en cours d'année.
 
 **Autres branches :** `charger_reglements(chemin, correspondance_branches={"Transport": "TRANSPORT"})` donne un code aux libellés non reconnus.
 
@@ -53,6 +73,7 @@ Par défaut, on prend les survenances de 2005 à 2018, arrêtées au 31/12/2018.
 | `bornhuetter_ferguson(tri, primes, sp_a_priori)` | Bornhuetter-Ferguson |
 | `benktander(tri, primes, sp_a_priori, iterations=2)` | Benktander-Hovinen (BF itéré) |
 | `cape_cod(tri, primes, decroissance=1.0)` | Cape Cod (Stanard-Bühlmann), avec une version généralisée si `decroissance` < 1 |
+| `taux_ecoulement(tri, n_origines=5, bf=False, ultime_a_priori=None)` | Année en cours : payé / taux d'écoulement moyen des 5 années précédentes, ou Bornhuetter-Ferguson avec `bf=True`. Années précédentes : Chain Ladder |
 | `london_chain(tri)` | London Chain (Benjamin-Eagles) |
 | `moindres_carres_de_vylder(tri)` | Moindres carrés de De Vylder |
 | `methode_separation(tri, nombres=None, inflation_future=None)` | Séparation arithmétique de Taylor (inflation calendaire) |

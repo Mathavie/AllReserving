@@ -220,44 +220,45 @@ def _filtrer_branche(df: pd.DataFrame, branche: Filtre) -> pd.DataFrame:
     return df[masque]
 
 
-def verifier_date_arrete(df: pd.DataFrame, date_arrete: Optional[str], periode: str = "annee",
-                         autoriser: bool = False) -> None:
-    """Refuse une date d'arrêté qui tombe au milieu d'une période (année, semestre, trimestre).
+MOIS_PAR_PERIODE = {"annee": 12, "semestre": 6, "trimestre": 3}
 
-    La dernière diagonale serait partielle alors que les facteurs de développement la
-    supposent complète : la réserve serait fausse. Avec autoriser=True, simple avertissement.
-    Sans date d'arrêté, on retient la fin du mois du dernier paiement de la base.
-    """
-    if date_arrete is not None:
-        arrete = pd.Timestamp(date_arrete).normalize()
-    else:
-        arrete = df["date_paiement"].max() + pd.offsets.MonthEnd(0)
-    mois = {"annee": 12, "semestre": 6, "trimestre": 3}
-    if periode not in mois:
+
+def _mois_par_periode(periode: str) -> int:
+    if periode not in MOIS_PAR_PERIODE:
         raise ValueError("periode doit valoir 'annee', 'semestre' ou 'trimestre'.")
-    lendemain = arrete + pd.Timedelta(days=1)
-    if lendemain.day == 1 and (lendemain.month - 1) % mois[periode] == 0:
-        return
-    debut = pd.Timestamp(year=arrete.year, month=(arrete.month - 1) // mois[periode] * mois[periode] + 1, day=1)
-    message = (f"La date d'arrêté {arrete:%d/%m/%Y} tombe au milieu d'une période ({periode}) : la dernière "
-               f"diagonale serait incomplète et la réserve fausse. Dernière date possible : "
-               f"{debut - pd.Timedelta(days=1):%Y-%m-%d}.")
-    if autoriser:
-        warnings.warn(message, stacklevel=3)
-        return
-    if periode != "trimestre":
-        message += " Tu peux aussi essayer une periode plus fine ('semestre' ou 'trimestre')."
-    raise ValueError(message + " Pour passer outre : autoriser_periode_incomplete=True.")
+    return MOIS_PAR_PERIODE[periode]
 
 
-def _periode(dates: pd.Series, periode: str) -> pd.Series:
-    if periode == "annee":
-        return dates.dt.year
-    if periode == "trimestre":
-        return dates.dt.year * 4 + (dates.dt.quarter - 1)
-    if periode == "semestre":
-        return dates.dt.year * 2 + (dates.dt.month > 6).astype(int)
-    raise ValueError("periode doit valoir 'annee', 'semestre' ou 'trimestre'.")
+def verifier_date_arrete(df: pd.DataFrame, date_arrete: Optional[str], periode: str = "annee"):
+    """Contrôle la date d'arrêté, qui doit être une fin de mois.
+
+    Renvoie (date d'arrêté, nombre de mois écoulés de la période en cours). Ce nombre vaut la
+    longueur de la période (12 pour une année) quand la période est complète. Sans date
+    d'arrêté, on retient la fin du mois du dernier paiement de la base.
+    """
+    longueur = _mois_par_periode(periode)
+    dernier = df["date_paiement"].max() + pd.offsets.MonthEnd(0)
+    if date_arrete is None:
+        arrete = dernier
+    else:
+        arrete = pd.Timestamp(date_arrete).normalize()
+        if not arrete.is_month_end:
+            avant, apres = arrete - pd.offsets.MonthEnd(1), arrete + pd.offsets.MonthEnd(0)
+            raise ValueError(f"La date d'arrêté {arrete:%d/%m/%Y} n'est pas une fin de mois. "
+                             f"Dates possibles les plus proches : {avant:%Y-%m-%d} ou {apres:%Y-%m-%d}.")
+        if arrete > dernier:
+            warnings.warn(f"La date d'arrêté {arrete:%d/%m/%Y} est postérieure au mois du dernier paiement de la "
+                          f"base ({dernier:%m/%Y}) : s'il manque des paiements, la réserve sera fausse.", stacklevel=3)
+    return arrete, (arrete.month - 1) % longueur + 1
+
+
+def _numero(dates: pd.Series, longueur: int, decalage: int = 0) -> pd.Series:
+    """Numéro de période de chaque date (année, année x 2 + semestre ou année x 4 + trimestre).
+
+    decalage : nombre de mois ajoutés aux dates. Pour les paiements, il fait coïncider la fin
+    des périodes avec la date d'arrêté.
+    """
+    return (dates.dt.year * 12 + dates.dt.month - 1 + decalage) // longueur
 
 
 def _libelle(p: int, periode: str) -> str | int:
@@ -300,7 +301,6 @@ def construire_triangle(
     periode: str = "annee",
     valeur: str = "montant",
     cumule: bool = True,
-    autoriser_periode_incomplete: bool = False,
 ) -> pd.DataFrame:
     """Construit un triangle de développement à partir de la base de règlements.
 
@@ -314,33 +314,39 @@ def construire_triangle(
     debut : première année de survenance retenue (2005 par défaut car les paiements
         ne sont observés qu'à partir de 2005).
     date_arrete : date d'inventaire ; les paiements postérieurs sont ignorés. Elle doit être
-        une fin de période (fin d'année pour un triangle annuel).
+        une fin de mois. Les anciennetés sont calées sur elle : pour un triangle annuel arrêté
+        au 30/06, elles valent 6, 18, 30... mois pour toutes les survenances.
     periode : 'annee', 'semestre' ou 'trimestre' (origine et développement).
     valeur : 'montant' (règlements), 'nombre_sinistres' (sinistres ayant reçu un
         premier paiement) ou 'nombre_reglements' (lignes de paiement).
     cumule : True pour un triangle cumulé, False pour un triangle incrémental.
-    autoriser_periode_incomplete : True pour accepter une date d'arrêté en cours de période,
-        avec un avertissement au lieu d'une erreur.
+
+    Arrêté en cours de période (30/06 pour un triangle annuel) : les méthodes projettent la
+    dernière origine jusqu'à l'ultime de la période ENTIÈRE. Sa réserve réunit donc les sinistres
+    survenus à la date d'arrêté et ceux attendus d'ici la fin de la période. Les primes ou
+    expositions à fournir sont celles de la période entière.
 
     Retour
     ------
     DataFrame : lignes = périodes d'origine, colonnes = ancienneté 0, 1, 2, ...
     La partie non encore observée vaut NaN.
     """
-    verifier_date_arrete(df, date_arrete, periode, autoriser_periode_incomplete)
-    d = filtrer_reglements(df, branche, produit, garantie, nature, debut, date_arrete).copy()
+    arrete, ecoules = verifier_date_arrete(df, date_arrete, periode)
+    longueur = _mois_par_periode(periode)
+    d = filtrer_reglements(df, branche, produit, garantie, nature, debut, arrete).copy()
     if d.empty:
         raise ValueError("Aucune ligne ne correspond aux filtres choisis.")
     if periode == "annee":
         d["p_orig"] = d["annee_survenance"]   # connue même si la date exacte est illisible
     else:
-        d["p_orig"] = _periode(d["date_survenance"], periode)
+        d["p_orig"] = _numero(d["date_survenance"], longueur)
         sans_date = d["p_orig"].isna()
         if sans_date.any():
             warnings.warn(f"{int(sans_date.sum())} règlement(s) écarté(s) ({d.loc[sans_date, 'montant'].sum():,.0f}) : "
                           f"date de survenance illisible, {periode} inconnu.", stacklevel=2)
             d = d[~sans_date]
-    d["p_paie"] = _periode(d["date_paiement"], periode)
+    # les périodes de paiement se terminent à la date d'arrêté (30/06 : juillet N-1 à juin N)
+    d["p_paie"] = _numero(d["date_paiement"], longueur, longueur - ecoules)
     d["dev"] = (d["p_paie"] - d["p_orig"]).clip(lower=0)
 
     if valeur == "montant":
@@ -353,10 +359,8 @@ def construire_triangle(
     else:
         raise ValueError("valeur doit valoir 'montant', 'nombre_sinistres' ou 'nombre_reglements'.")
 
-    p_fin = int(_periode(pd.Series([pd.Timestamp(date_arrete)]), periode)[0]) if date_arrete \
-        else int(d["p_paie"].max())
-    p_deb = int(_periode(pd.Series([pd.Timestamp(f"{debut}-01-01")]), periode)[0]) if debut \
-        else int(d["p_orig"].min())
+    p_fin = (arrete.year * 12 + arrete.month - 1) // longueur
+    p_deb = debut * 12 // longueur if debut else int(d["p_orig"].min())
     origines = np.arange(p_deb, p_fin + 1)
     n = len(origines)
     tri = cellule.unstack("dev").reindex(index=origines, columns=range(n)).fillna(0.0)
@@ -364,10 +368,18 @@ def construire_triangle(
     age_max = p_fin - origines
     masque = np.arange(n)[None, :] > age_max[:, None]
     tri = tri.mask(masque)
+    if ecoules < longueur and not tri.iloc[-1, 0]:
+        warnings.warn(f"Aucun paiement à date pour la période en cours ({_libelle(p_fin, periode)}, {ecoules} mois) : "
+                      "les méthodes multiplicatives (Chain Ladder, Mack...) lui donnent une réserve nulle. "
+                      "Préfère bornhuetter_ferguson avec des primes, ou une exposition qui ne vient pas de ce triangle.", stacklevel=2)
+    tri.attrs["part_initiale"] = ecoules / longueur   # lue par clark()
     tri.index = [_libelle(p, periode) for p in origines]
     tri.index.name = "origine"
     tri.columns.name = "developpement"
-    return cumuler(tri) if cumule else tri
+    if cumule:
+        part, tri = tri.attrs, cumuler(tri)
+        tri.attrs.update(part)
+    return tri
 
 
 def triangle_taylor_ashe() -> pd.DataFrame:
