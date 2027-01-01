@@ -7,3 +7,4 @@ from .deterministes import (facteurs_developpement, facteur_queue, chain_ladder,
 from .stochastiques import (mack, merz_wuthrich, bootstrap_odp, glm, glm_poisson_surdisperse,
                             glm_gamma, modele_lognormal, clark)
 from .machine_learning import ml_triangle, gradient_boosting, foret_aleatoire, reseau_neurones, ml_individuel
+from .controle import retrotest

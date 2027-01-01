@@ -89,6 +89,10 @@ def facteur_queue(
         'exponentielle'     : log(f_j - 1) = a + b j      (Sherman / décroissance exponentielle)
         'puissance_inverse' : log(f_j - 1) = a + b log(j+1)  (Sherman, inverse power)
     n_derniers : n'utiliser que les n derniers facteurs > 1 pour l'ajustement.
+    horizon : nombre de périodes extrapolées au-delà du triangle. En puissance inverse, les
+        facteurs décroissent lentement et la queue dépend de ce choix : sur le triangle de
+        Taylor-Ashe, 1,157 pour 10 périodes, 1,292 pour 100 et 1,318 pour 1 000. Sherman (1984)
+        arrête la projection à 80 ans. En exponentielle, l'effet est négligeable.
     """
     f = np.asarray(facteurs, dtype=float)
     j = np.arange(len(f))
@@ -114,11 +118,13 @@ def facteur_queue(
     return float(np.prod(1 + np.exp(a + b * xf)))
 
 
-def _queue(facteurs: pd.Series, queue: Queue) -> float:
+def _queue(facteurs: pd.Series, queue: Queue, horizon: int = 100) -> float:
     if queue is None:
         return 1.0
     if isinstance(queue, str):
-        return facteur_queue(facteurs, methode=queue)
+        return facteur_queue(facteurs, methode=queue, horizon=horizon)
+    if not queue > 0:
+        raise ValueError("Le facteur de queue doit être strictement positif.")
     return float(queue)
 
 
@@ -150,6 +156,9 @@ def _resultat(methode, tri, ultimes, triangle_complete=None, **details) -> Resul
 # ======================================================================
 # Chain Ladder
 # ======================================================================
+_NOMS_FACTEURS = {"simple": "moyenne arithmétique", "geometrique": "moyenne géométrique", "regression": "régression"}
+
+
 def chain_ladder(
     tri: pd.DataFrame,
     methode_facteurs: str = "ponderee",
@@ -157,27 +166,36 @@ def chain_ladder(
     exclure_extremes: bool = False,
     queue: Queue = None,
     facteurs: Optional[Union[pd.Series, np.ndarray]] = None,
+    horizon_queue: int = 100,
 ) -> Resultat:
     """Méthode Chain Ladder.
 
     methode_facteurs : 'ponderee' (classique), 'simple', 'geometrique' ou 'regression'.
-    n_periodes : nombre de dernières origines utilisées pour les facteurs.
+    n_periodes : nombre de dernières origines utilisées pour les facteurs (None : toutes).
+        Friedland (2010), chapitre 7, compare ce type de moyennes sur les dernières origines.
     queue : None (pas de queue), un nombre (facteur de queue imposé),
         'exponentielle' ou 'puissance_inverse' (queue estimée).
     facteurs : facteurs imposés (court-circuite l'estimation).
+    horizon_queue : périodes extrapolées par la queue estimée, voir `facteur_queue`.
     """
     tri = verifier_triangle(tri)
+    variante = ""
     if facteurs is None:
         facteurs = facteurs_developpement(tri, methode_facteurs, n_periodes, exclure_extremes)
+        choix = ([] if methode_facteurs == "ponderee" else [_NOMS_FACTEURS[methode_facteurs]])
+        choix += [] if n_periodes is None else [f"{n_periodes} dernières origines"]
+        choix += ["sans extrêmes"] if exclure_extremes else []
+        variante = ", ".join(choix)
     facteurs = pd.Series(np.asarray(facteurs, dtype=float),
                          index=[f"{tri.columns[j]}-{tri.columns[j + 1]}" for j in range(tri.shape[1] - 1)],
                          name="facteur")
-    q = _queue(facteurs, queue)
+    q = _queue(facteurs, queue, horizon_queue)
     complet = completer_par_facteurs(tri, facteurs.to_numpy())
     ultimes = complet.iloc[:, -1] * q
     cdf = _cdf(facteurs.to_numpy(), q)
     return _resultat(
-        "Chain Ladder" if q == 1.0 else f"Chain Ladder (queue {q:.4f})", tri, ultimes, complet,
+        "Chain Ladder" + (f" ({variante})" if variante else "") + ("" if q == 1.0 else f" (queue {q:.4f})"),
+        tri, ultimes, complet,
         facteurs=facteurs,
         facteur_queue=q,
         facteurs_cumules=pd.Series(cdf, index=tri.columns, name="CDF"),
@@ -324,6 +342,10 @@ def taux_ecoulement(
 # ======================================================================
 # Autres méthodes déterministes
 # ======================================================================
+_PREMIERE_COLONNE_NULLE = ("{} : aucune origine n'a de paiement à la première ancienneté, la réserve "
+                           "n'est pas calculable. Utilise taux_ecoulement(bf=True).")
+
+
 def london_chain(tri: pd.DataFrame) -> Resultat:
     """London Chain (Benjamin & Eagles) : C_{j+1} = lambda_j C_j + alpha_j, par MCO colonne par colonne."""
     tri = verifier_triangle(tri)
@@ -355,6 +377,10 @@ def moindres_carres_de_vylder(tri: pd.DataFrame, n_iter: int = 500, tol: float =
     b = np.nansum(x, axis=0)
     b = np.where(b == 0, 1e-9, b) / np.nansum(x)
     a = np.ones(x.shape[0])
+    if not np.nansum(np.abs(x[:, 0])):
+        warnings.warn(_PREMIERE_COLONNE_NULLE.format("moindres_carres_de_vylder"), stacklevel=2)
+        a[:] = np.nan
+        n_iter = 0
     for _ in range(n_iter):
         a_new = (x0 * b).sum(axis=1) / (obs * b ** 2).sum(axis=1)
         b_new = (x0 * a_new[:, None]).sum(axis=0) / (obs * a_new[:, None] ** 2).sum(axis=0)
@@ -401,6 +427,9 @@ def methode_separation(
     v = np.array([np.nansum(x[:, j]) for j in range(n)])                     # sommes de colonnes
     d = np.array([np.nansum([x[i, k - i] for i in range(k + 1)]) for k in range(n)])  # diagonales
     lam, r = np.zeros(n), np.zeros(n)
+    if not v[0]:
+        warnings.warn(_PREMIERE_COLONNE_NULLE.format("methode_separation"), stacklevel=2)
+        return _resultat("Séparation de Taylor", tri, np.full(n, np.nan), nombres=nu)
     for k in range(n - 1, -1, -1):
         lam[k] = d[k] / (1 - r[k + 1:].sum())
         r[k] = v[k] / lam[k:].sum()

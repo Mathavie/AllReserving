@@ -290,6 +290,34 @@ def filtrer_reglements(
     return d
 
 
+def _cle_libelle(libelle: str) -> str:
+    """Libellé réduit à ses lettres et chiffres, accents mal encodés réparés (« DÃ©fense » = « Défense »)."""
+    try:
+        libelle = str(libelle).encode("cp1252").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        pass
+    return re.sub(r"[^a-z0-9]", "", _normaliser(libelle))
+
+
+def _verifier_libelles(df: pd.DataFrame, d: pd.DataFrame, filtres: dict, arrete, origines) -> None:
+    """Avertit si un filtre de libellé donne un périmètre qui change d'une survenance à l'autre."""
+    ensemble = df[df["branche_code"].isin(d["branche_code"].unique()) & (df["date_paiement"] <= arrete)]
+    for colonne, valeur in filtres.items():
+        if valeur is None:
+            continue
+        retenus = set(d[colonne].astype(str).unique())
+        cles = {_cle_libelle(x) for x in retenus}
+        proches = sorted(x for x in ensemble[colonne].astype(str).unique() if x not in retenus and _cle_libelle(x) in cles)
+        if proches:
+            n = int(ensemble[colonne].astype(str).isin(proches).sum())
+            warnings.warn(f"{colonne} : {n} règlement(s) sous un libellé presque identique ne sont pas retenus : {proches}. "
+                          "Ajoute-les au filtre s'il s'agit de la même chose.", stacklevel=3)
+    vides = sorted(set(origines) & set(ensemble["annee_survenance"]) - set(d["annee_survenance"]))
+    if vides and any(v is not None for v in filtres.values()):
+        warnings.warn(f"Aucun règlement pour les survenances {[int(a) for a in vides]} avec ces filtres, alors que la branche en a. "
+                      "Vérifie si un libellé a changé : sinon les facteurs de développement ne sont pas fiables.", stacklevel=3)
+
+
 def construire_triangle(
     df: pd.DataFrame,
     branche: Filtre = None,
@@ -359,6 +387,8 @@ def construire_triangle(
     else:
         raise ValueError("valeur doit valoir 'montant', 'nombre_sinistres' ou 'nombre_reglements'.")
 
+    _verifier_libelles(df, d, {"produit": produit, "garantie": garantie, "nature": nature}, arrete,
+                       range(debut or int(d["annee_survenance"].min()), arrete.year + (arrete.month == 12)))
     p_fin = (arrete.year * 12 + arrete.month - 1) // longueur
     p_deb = debut * 12 // longueur if debut else int(d["p_orig"].min())
     origines = np.arange(p_deb, p_fin + 1)
