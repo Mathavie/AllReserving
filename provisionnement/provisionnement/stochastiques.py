@@ -316,7 +316,8 @@ def glm(
 
     famille :
         'poisson' : Poisson sur-dispersé (quasi-Poisson). Les réserves sont exactement
-                    celles du Chain Ladder (Renshaw & Verrall, 1998).
+                    celles du Chain Ladder (Renshaw & Verrall, 1998), sauf si une ligne ou une colonne
+                    a une somme négative ou nulle : elle est alors écartée du modèle.
         'gamma'   : loi Gamma (les incréments négatifs ou nuls sont exclus de l'ajustement).
     Erreur de prédiction analytique = risque de processus + risque d'estimation (méthode delta).
     """
@@ -404,7 +405,8 @@ def glm(
 
 
 def glm_poisson_surdisperse(tri: pd.DataFrame) -> Resultat:
-    """Raccourci : GLM Poisson sur-dispersé (réserves = Chain Ladder, erreur analytique)."""
+    """Raccourci : GLM Poisson sur-dispersé (réserves = Chain Ladder si toutes les sommes de lignes et de colonnes sont
+    positives, erreur analytique)."""
     return glm(tri, famille="poisson")
 
 
@@ -494,7 +496,8 @@ def clark(
     primes=None : variante LDF (un ultime par origine).
     primes fournies : variante Cape Cod (un S/P commun x primes), plus parcimonieuse.
     forme : 'loglogistique' ou 'weibull'.
-    age_troncature : âge maximal (en périodes) au-delà duquel on ne projette plus.
+    age_troncature : âge maximal (en périodes, depuis le début de l'origine) au-delà duquel on
+        ne projette plus. Comme Clark, on lit la courbe à l'âge moyen, une demi-période plus tôt.
     duree_periode : durée d'une période en années (1 pour annuel, 0.25 pour trimestriel) ;
         les âges moyens sont pris en milieu de période d'origine.
     part_initiale : part de la période d'origine écoulée à la première ancienneté (0.5 pour un
@@ -512,6 +515,8 @@ def clark(
     tri = verifier_triangle(tri)
     x = decumuler(tri).to_numpy()
     n, m = x.shape
+    if age_troncature is not None and age_troncature < m - 1 + part:
+        raise ValueError(f"age_troncature ({age_troncature}) est inférieur à l'âge de la plus ancienne origine ({m - 1 + part:g}).")
     obs = ~np.isnan(x)
     cells = np.argwhere(obs)
     y = x[obs]
@@ -555,7 +560,7 @@ def clark(
     def reserves_de(vv):
         o, t, u = unpack(vv)
         gc = croissance(a, o, t)
-        gf = np.ones(n) if age_troncature is None else _courbe(np.full(n, age_troncature * duree_periode), o, t, forme)
+        gf = np.ones(n) if age_troncature is None else _courbe(np.full(n, (age_troncature - 0.5) * duree_periode), o, t, forme)
         return u * (gf - gc)
 
     res = reserves_de(v)
@@ -589,7 +594,7 @@ def clark(
         ultimes=(payes + res).rename("Ultime"),
         reserves=pd.Series(res, index=tri.index, name="Réserve"),
         erreur_std=pd.Series(np.sqrt(np.maximum(np.append(msep, msep_tot), 0)), index=idx, name="Erreur std"),
-        details=dict(omega=om, theta=th, phi=phi, convergence=opt.success,
+        details=dict(omega=om, theta=th, phi=phi, convergence=bool(opt.success),
                      ultimes_modele=pd.Series(ult, index=tri.index),
                      sp=float(np.exp(v[2])) if cape else None,
                      cadence=pd.Series(croissance(np.arange(m), om, th),

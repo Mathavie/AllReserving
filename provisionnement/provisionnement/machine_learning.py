@@ -203,6 +203,26 @@ def ml_triangle(
     return res
 
 
+def _moyenne_graines(calcul, graine: Optional[int], n_graines: int) -> Resultat:
+    """Moyenne des réserves de plusieurs graines aléatoires (graine, graine + 1, ...).
+
+    La plus petite et la plus grande réserve totale sont dans details["etendue_graines"].
+    """
+    if n_graines < 1:
+        raise ValueError("n_graines doit valoir au moins 1.")
+    res = calcul(graine)
+    if n_graines == 1:
+        return res
+    tous = [res] + [calcul(None if graine is None else graine + k) for k in range(1, n_graines)]
+    totaux = [float(r.reserves.sum()) for r in tous]
+    res.ultimes = (sum(r.ultimes for r in tous) / n_graines).rename("Ultime")
+    res.reserves = (sum(r.reserves for r in tous) / n_graines).rename("Réserve")
+    res.triangle_complete = sum(r.triangle_complete for r in tous) / n_graines
+    res.methode += f" (moyenne de {n_graines} tirages)"
+    res.details["etendue_graines"] = (min(totaux), max(totaux))
+    return res
+
+
 def gradient_boosting(tri: pd.DataFrame, n_boot: int = 0, **params) -> Resultat:
     """Gradient boosting (HistGradientBoostingRegressor) sur les taux de développement."""
     return ml_triangle(tri, "gbm", n_boot=n_boot, **params)
@@ -213,9 +233,18 @@ def foret_aleatoire(tri: pd.DataFrame, n_boot: int = 0, **params) -> Resultat:
     return ml_triangle(tri, "foret", n_boot=n_boot, **params)
 
 
-def reseau_neurones(tri: pd.DataFrame, n_boot: int = 0, **params) -> Resultat:
-    """Réseau de neurones (MLPRegressor, variables centrées-réduites) sur les taux de développement."""
-    return ml_triangle(tri, "mlp", n_boot=n_boot, **params)
+def reseau_neurones(tri: pd.DataFrame, n_boot: int = 0, n_graines: int = 10, graine: Optional[int] = 42,
+                    **params) -> Resultat:
+    """Réseau de neurones (MLPRegressor, variables centrées-réduites) sur les taux de développement.
+
+    Le résultat dépend fortement du tirage des poids initiaux : on donne la moyenne de
+    `n_graines` tirages, et l'étendue des réserves dans les alertes du résultat.
+    """
+    res = _moyenne_graines(lambda g: ml_triangle(tri, "mlp", graine=g, **params), graine, n_graines)
+    if n_boot > 0:
+        b = ml_triangle(tri, "mlp", graine=graine, n_boot=n_boot, **params)
+        res.simulations, res.erreur_std = b.simulations, b.erreur_std
+    return res
 
 
 # ======================================================================

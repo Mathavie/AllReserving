@@ -1,11 +1,17 @@
 """Objets et utilitaires communs à toutes les méthodes de provisionnement."""
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 from typing import Optional
 
 import numpy as np
 import pandas as pd
+
+
+# Seuils des alertes : conventions de prudence, sans valeur réglementaire. Ils ne changent aucun calcul.
+RATIO_RESERVE_PAYE = 3.0     # réserve totale supérieure à 3 fois le total déjà payé
+PART_PAYEE_MINIMALE = 0.05   # ultime d'une origine extrapolé à partir de moins de 5 % de paiements
 
 
 @dataclass
@@ -39,11 +45,51 @@ class Resultat:
     # ------------------------------------------------------------------
     @property
     def total(self) -> float:
-        """Provision totale."""
+        """Provision totale. Un résultat douteux (voir `alertes`) déclenche un avertissement."""
+        self._avertir()
         return float(self.reserves.sum(skipna=False))
+
+    @property
+    def alertes(self) -> list:
+        """Raisons de ne pas utiliser le résultat tel quel (liste vide si rien n'est détecté)."""
+        reserve, paye = float(self.reserves.sum(skipna=False)), float(self.payes.sum())
+        if np.isnan(reserve):
+            return [f"réserve non calculable pour {', '.join(str(o) for o in self.reserves.index[self.reserves.isna()])}"]
+        messages = []
+        if reserve < 0:
+            messages.append("réserve totale négative")
+        elif paye > 0 and reserve > RATIO_RESERVE_PAYE * paye:
+            messages.append(f"réserve égale à {reserve / paye:,.0f} fois le total payé")
+        if self.payes.iloc[-1] == 0 and self.reserves.iloc[-1] == 0:
+            messages.append(f"aucun paiement à date pour {self.payes.index[-1]}, dont la réserve vaut 0 : utilise "
+                            "taux_ecoulement(bf=True)")
+        # BF, Cape Cod et Loss Ratio s'appuient sur un ultime attendu : un faible payé n'y est pas amplifié
+        attendu = any(self.details.get(k) is not None for k in ("ultime_a_priori", "sp_a_priori", "sp_estime", "sp"))
+        if not attendu:
+            part = self.payes / self.ultimes.where(self.ultimes > 0)
+            faibles = part[(part > 0) & (part < PART_PAYEE_MINIMALE)]
+            if len(faibles):
+                messages.append("ultime extrapolé d'un payé très faible ("
+                                + ", ".join(f"{o} : {v:.1%} payé" for o, v in faibles.items()) + ")")
+        if self.erreur_std is not None and "Total" in self.erreur_std.index and np.isnan(self.erreur_std["Total"]):
+            messages.append("erreur standard non calculable")
+        if self.details.get("convergence") is False:
+            messages.append("optimisation non convergée")
+        if self.details.get("etendue_graines") is not None:
+            bas, haut = self.details["etendue_graines"]
+            messages.append(f"dépend du tirage aléatoire : de {bas:,.0f} à {haut:,.0f}")
+        return messages
+
+    def _avertir(self) -> None:
+        """Affiche les alertes une seule fois par résultat."""
+        if not getattr(self, "_averti", False):
+            self._averti = True
+            if self.alertes:
+                warnings.warn(f"{self.methode} : {' ; '.join(self.alertes)}.", stacklevel=3)
 
     def resume(self) -> pd.DataFrame:
         """Tableau récapitulatif par année d'origine avec une ligne Total."""
+        self._avertir()
         df = pd.DataFrame({
             "Payé": self.payes,
             "Ultime": self.ultimes,
@@ -107,6 +153,8 @@ def verifier_triangle(tri: pd.DataFrame) -> pd.DataFrame:
     """Contrôles de base : DataFrame numérique, première colonne renseignée."""
     if not isinstance(tri, pd.DataFrame):
         tri = pd.DataFrame(tri)
+    if tri.empty:
+        raise ValueError("Le triangle est vide.")
     tri = tri.astype(float)
     if tri.iloc[:, 0].isna().any():
         raise ValueError("Chaque année d'origine doit avoir au moins la première colonne observée.")
@@ -150,24 +198,26 @@ def _serie(valeurs, index, nom=None) -> pd.Series:
 def comparer_methodes(*resultats: Resultat, par_origine: bool = False) -> pd.DataFrame:
     """Compare plusieurs résultats côte à côte.
 
-    par_origine=False : une ligne par méthode (réserve totale, erreur std, CV).
+    par_origine=False : une ligne par méthode (réserve totale, erreur std, CV, alerte).
     par_origine=True  : réserves par année d'origine, une colonne par méthode.
     """
     if par_origine:
         d = pd.DataFrame({r.methode: r.reserves for r in resultats})
-        total = pd.DataFrame({r.methode: r.total for r in resultats}, index=["Total"])
+        total = d.sum(skipna=False).to_frame("Total").T
         return pd.concat([d, total])
     lignes = []
     for r in resultats:
         es = None
         if r.erreur_std is not None and "Total" in r.erreur_std.index:
             es = float(r.erreur_std["Total"])
+        reserve = float(r.reserves.sum(skipna=False))
         lignes.append({
             "Méthode": r.methode,
             "Payé": float(r.payes.sum()),
             "Ultime": float(r.ultimes.sum()),
-            "Réserve": r.total,
+            "Réserve": reserve,
             "Erreur std": es,
-            "CV": (es / r.total) if (es is not None and r.total) else None,
+            "CV": (es / reserve) if (es is not None and reserve) else None,
+            "Alerte": " ; ".join(r.alertes),
         })
     return pd.DataFrame(lignes).set_index("Méthode")

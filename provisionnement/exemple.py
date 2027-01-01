@@ -68,12 +68,29 @@ for branche in ["AUTO", "DAB"]:
         # --- Année en cours : taux d'écoulement moyen des 5 années précédentes
         pv.taux_ecoulement(tri),
         pv.taux_ecoulement(tri, bf=True),
+        # --- Chain Ladder sur les 5 dernières années, en moyenne géométrique
+        pv.chain_ladder(tri, "geometrique", n_periodes=5),
     ]
     comparaison = pv.comparer_methodes(*resultats)
     affichage = comparaison[["Réserve", "Erreur std"]] / 1e6
     affichage["CV"] = (comparaison["CV"] * 100).map(lambda v: "" if pd.isna(v) else f"{v:.0f} %")
     print("\nRéserves en millions :")
     print(affichage.round(0).to_string())
+
+    alertes = comparaison.loc[comparaison["Alerte"] != "", "Alerte"]
+    if len(alertes):
+        print("\nAlertes :")
+        print("\n".join(f"  {nom} : {texte}" for nom, texte in alertes.items()))
+
+    # Ce que ces méthodes auraient donné aux arrêtés précédents, comparé aux paiements constatés depuis
+    retrotest = pd.concat({
+        "Chain Ladder": pv.retrotest(df, pv.chain_ladder, DATE_ARRETE, branche=branche),
+        "Chain Ladder 5 ans géométrique": pv.retrotest(df, lambda t: pv.chain_ladder(t, "geometrique", n_periodes=5),
+                                                       DATE_ARRETE, branche=branche),
+        "Taux d'écoulement": pv.retrotest(df, pv.taux_ecoulement, DATE_ARRETE, branche=branche),
+    })
+    print("\nRétrotest (millions) :")
+    print((retrotest[["Réserve", "Payé depuis", "Réserve réestimée", "Écart"]] / 1e6).to_string())
 
     boot = resultats[14]
     print("\nQuantiles de la réserve totale (bootstrap ODP) :")
@@ -83,6 +100,7 @@ for branche in ["AUTO", "DAB"]:
     feuilles[f"{branche}_comparaison"] = comparaison
     feuilles[f"{branche}_par_origine"] = pv.comparer_methodes(*resultats, par_origine=True)
     feuilles[f"{branche}_mack"] = resultats[10].resume()
+    feuilles[f"{branche}_retrotest"] = retrotest
 
 with pd.ExcelWriter(SORTIE) as xl:
     for nom, t in feuilles.items():
